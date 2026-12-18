@@ -1,0 +1,64 @@
+# BachCore PPA Roofline Model & Calculator
+
+TSMC 12nm calibrated **PPA (Power, Performance, Area) Roofline** framework, zero-dependency Python 3 CLI calculator, and anti-cheating benchmark guardrail verifier for **BachCore 85p** (`TS`, `DTE`, `RVCore`, `VU`, `MU`, plus `Cmem` validation reference).
+
+![BachCore PPA Roofline](./bach_core_roofline.svg)
+
+## Overview
+
+`ppa_roofline.py` evaluates hardware modules from a parameterized JSON specification (`bach_core_85p.json`) across four dimensions:
+
+1. **4-Tier Area Bounds & Efficiency**
+   - Tier-0 Physical Floor $A_{\text{phys}}$, Tier-1 Locked Microarchitecture Floor $A_{\text{arch}}$, Synthesis Actual $A_{\text{DC}}$, and Floorplan Lower Bound $A_{\text{FP,bound}}$.
+   - Decomposes efficiency into $\eta_{\text{arch}} = A_{\text{phys}} / A_{\text{arch}}$, $\eta_{\text{RTL}} = A_{\text{arch}} / A_{\text{DC}}$, and $\eta_{\text{total}} = A_{\text{phys}} / A_{\text{DC}}$.
+2. **Throughput & Bandwidth Rooflines**
+   - **TS (`scheduler`)**: 16-stream / 64-entry Task LUT control-plane scheduler & trigger latency.
+   - **DTE (`dma`)**: Exact 6-ceiling bandwidth roofline (port peak, TaskQ pipeline, write outstanding, OutCh payload buffer, TX credit, RVCore dispatch) and Little's Law buffer floors.
+   - **RVCore (`scalar_core`)**: Single-thread DSAW dispatch bandwidth ceiling with/without WB bypass.
+   - **VU (`vector_dsa`)**: FP32/BF16 compute vs. Cmem bandwidth ridge point ($AI_{\text{ridge}}$).
+   - **MU (`matrix_dsa`)**: Batch=1 LLM decode GEMV ridge match across `W16A16` / `W8A8` / `W4A8` against 8 TB/s Mmem, plus non-SRAM logic efficiency tracking.
+   - **Cmem (`memory_subsys`, ref)**: Validation reference highlighting FF-array vs. SRAM medium mismatch.
+   - **Generic (`generic`)**: JSON-driven fallback evaluator for arbitrary future modules.
+3. **Timing & Frequency Ceilings**
+   - Computes effective combinational window $T_{\text{eff}}$, safe logic level ceiling $L_{\max}$, $f_{\max}$, and flags severe WNS / deep logic / IO boundary cliff / corner issues.
+4. **Anti-Cheating Guardrails**
+   - Classifies implementations into `PASS`, `OPTIMIZE_HIGH`, `ARCH_MISMATCH`, or `CHEAT_ALERT` (e.g., breaking Tier-1 floor $\eta_{\text{RTL}} > 100\%$ or shrinking buffers below Little's Law / state invariants).
+
+## Quickstart
+
+Requires Python 3.8+ (standard library only, no external dependencies).
+
+```bash
+# Print full Markdown PPA Roofline report (with all regression scenarios)
+python3 ppa_roofline.py --check-scenario all
+
+# Generate Markdown report + standalone SVG chart
+python3 ppa_roofline.py --check-scenario all \
+  --format md --output bach_core_roofline_report.md \
+  --svg bach_core_roofline.svg
+
+# Generate structured JSON report
+python3 ppa_roofline.py --check-scenario all \
+  --format json --output bach_core_roofline_report.json
+
+# Filter specific modules
+python3 ppa_roofline.py --module TS --module DTE
+
+# Evaluate a candidate DC synthesis run via override (module:area_um2[:wns_ps[:logic_levels]])
+python3 ppa_roofline.py --module TS --dc-override TS:46520:-180:22
+
+# Run unit tests
+python3 -m unittest -v test_ppa_roofline.py
+```
+
+## Repository Layout
+
+| File | Description |
+|---|---|
+| `ppa_roofline.py` | Zero-dependency Python 3 library & CLI calculator (area, BW/throughput, timing, guardrails, MD/JSON/SVG renderers) |
+| `bach_core_85p.json` | TSMC 12nm calibrated technology library, 6 module specs/actuals, and 3 benchmark/upgrade scenarios |
+| `test_ppa_roofline.py` | Unit test suite covering calibration, exact DTE/MU rooflines, generic modules, and guardrail scenarios |
+| `BachCore_PPA_Roofline理论模型.md` | Full theoretical derivation, physics calibration notes, and methodology documentation |
+| `bach_core_roofline_report.md` | Generated Markdown evaluation report for BachCore 85p |
+| `bach_core_roofline_report.json` | Generated JSON evaluation report for BachCore 85p |
+| `bach_core_roofline.svg` | Generated standalone SVG efficiency & anti-cheat guardrail chart |
