@@ -48,16 +48,61 @@ python3 ppa_roofline.py --module TS --module DTE
 python3 ppa_roofline.py --module TS --dc-override TS:46520:-180:22
 
 # Run unit tests
-python3 -m unittest -v test_ppa_roofline.py
+python3 -m unittest discover -v
 ```
+
+## Web Dashboard
+
+An interactive, zero-external-dependency Silicon EDA Web Dashboard (`web/index.html` + `web_server.py`) runs completely offline using Python 3 stdlib (`ThreadingHTTPServer`) and pure HTML5/CSS3/ES6+ SVG charts:
+
+```bash
+# Start local Python API server (http://127.0.0.1:8765) and open in browser
+python3 web_server.py --open
+
+# Custom bind address / port / config
+python3 web_server.py --host 127.0.0.1 --port 8765 --config bach_core_85p.json
+
+# Regenerate static bootstrap JSON (for static hosting / GitHub Pages without web_server.py)
+python3 web_server.py --write-static-bootstrap
+```
+
+### 5 Interactive Views
+
+1. **全核总览 (Overview)**: Core KPIs, interactive PPA efficiency SVG (`η_total` / `η_RTL` / `η_arch` with 100% anti-cheat wall), 4-Tier Area Ladder (`Log` / `Normalized` toggle), and clickable Module Scorecard.
+2. **模块深剖 (Module Deep-Dive)**: Per-module telemetry cards + dedicated interactive visuals:
+   - **DTE**: 6-ceiling bandwidth roofline curve (512B–32KB) with live sliders (`Cmem/Mmem`, `n_rv_writes`, `taskq_in`, `wostd`, `outch_pbuf`, `tx_credit d`, `InCh buf depth`) and real-time `CHEAT_ALERT` Little's Law guardrail banner.
+   - **MU**: Log-log Compute-vs-Mmem Roofline (`W16A16 / W8A8 / W4A8` Batch=1 exact ridge @ 8 TB/s) + SRAM vs non-SRAM Logic (`37.9%`) breakdown.
+   - **VU**: Log-log Compute-vs-Cmem Roofline (`128 GB/s`, `AI_ridge = 0.25–0.50`) with LLM kernel markers (`VecADD`, `RMSNorm`, `SwiGLU`, `Softmax`, `TopK`) + 6T SS vs 9T TT comparison.
+   - **TS**: State FF (`15.3 kb`) vs combinational bloat breakdown + 49L vs 24L timing violation gauge.
+   - **RVCore**: Interactive IO boundary timing cliff (`-65 ps -> -692 ps`) + live DSAW dispatch ceiling calculator.
+   - **Cmem**: Visual comparison of `32 KiB` FF scale array (`1.055 mm²`, `18.3×` SRAM floor) vs `1 MiB` Data SRAM (`1.26 mm²`).
+3. **防作弊体检台 (Guardrail & What-If Sandbox)**: One-click regression scenario cards (`dte_hack_1205`, `ts_opt_1205`, `dte_sram_upgrade`) and live DC candidate evaluator with invariant overrides.
+4. **自定义模块 (Custom Module Builder)**: Pre-loaded JSON templates (`Generic Control/Buffer`, `Generic Compute Engine`, `Generic DMA`) with live JSON evaluation.
+5. **12nm 工艺基元 (Tech Constants)**: Searchable TSMC 12nm calibrated parameter table and calibration sources.
+
+### Local REST API Endpoints
+
+| Method & Path | Description |
+|---|---|
+| `GET /api/health` | Server health & loaded module/scenario inventory |
+| `GET /api/bootstrap` | Full config, `evaluate_all()` report, scenarios, and metadata |
+| `POST /api/evaluate` | Baseline vs candidate evaluation with DC/spec/guardrail overrides & deltas |
+| `POST /api/dte-sweep` | Exact 6-ceiling DTE bandwidth sweep (512B–32KB) & Little's Law `cheat_alert` check |
+| `POST /api/custom-module` | Evaluate arbitrary user-supplied module JSON against `tech_lib` |
+| `GET /api/export/md` | Live Markdown report (`text/markdown`) |
+| `GET /api/export/svg` | Live SVG summary chart (`image/svg+xml`) |
+| `GET /data/config.json`, `/data/report.json` | Raw config and evaluated JSON report |
 
 ## Repository Layout
 
 | File | Description |
 |---|---|
 | `ppa_roofline.py` | Zero-dependency Python 3 library & CLI calculator (area, BW/throughput, timing, guardrails, MD/JSON/SVG renderers) |
+| `web_server.py` | Zero-dependency Python 3 stdlib HTTP & JSON API server (`ThreadingHTTPServer`) + static bootstrap generator |
+| `web/` | Pure HTML5/CSS3/ES6+ interactive dashboard (`index.html`, `styles.css`, `app.js`, `static_bootstrap.json`) |
 | `bach_core_85p.json` | TSMC 12nm calibrated technology library, 6 module specs/actuals, and 3 benchmark/upgrade scenarios |
 | `test_ppa_roofline.py` | Unit test suite covering calibration, exact DTE/MU rooflines, generic modules, and guardrail scenarios |
+| `test_web_server.py` | HTTP API & static asset unit test suite for `web_server.py` |
 | `BachCore_PPA_Roofline理论模型.md` | Full theoretical derivation, physics calibration notes, and methodology documentation |
 | `bach_core_roofline_report.md` | Generated Markdown evaluation report for BachCore 85p |
 | `bach_core_roofline_report.json` | Generated JSON evaluation report for BachCore 85p |

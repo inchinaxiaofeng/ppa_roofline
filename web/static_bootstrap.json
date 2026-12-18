@@ -1,0 +1,2246 @@
+{
+  "config": {
+    "schema_version": "1.0.0",
+    "design": "BachCore 85p (TSMC 12nm)",
+    "description": "Parameterized PPA Roofline specification, TSMC 12nm calibrated primitives, DC/FP actuals, and benchmark regression scenarios for BachCore (TS / DTE / RVCore / VU / MU + Cmem validation reference).",
+    "calibration_sources": [
+      "2026-12-04 弦外 Weekly 周会 (4Dec.md / Feishu RusGdK8aXouYxIxmgT7cwb4InHd)",
+      "HAPPA_对比DC_develop全模块_1206.md (TSMC 12nm 85p/50p DC & HAPPA)",
+      "tt对ss_cold_DC对比_1207.md (28-module 9T corner scaling)",
+      "tree-v3_HAPPA优化结果_hacking核查_1205.md (Dec 5 benchmark regression cases)",
+      "dte-bw/pysim & MAS_LATENCY_CHANGES.md & INCH_BUF_SIZE.md (181/184 RTL-verified DTE BW formulas)"
+    ],
+    "tech_lib": {
+      "process_node": "TSMC 12nm",
+      "a_sram_large": 0.122,
+      "a_sram_phys_floor": 0.105,
+      "a_sram_med": 0.15,
+      "a_sram_sm64k": 0.135,
+      "a_sram_small": 0.25,
+      "a_sram_dte_pbuf": 0.22,
+      "a_sram_tcm_merged": 0.18,
+      "a_ff_gated": 0.97,
+      "a_ff_compact": 0.85,
+      "a_fifo32_gated": 1.08,
+      "a_fifo32_ungated": 1.42,
+      "a_ff1024_array": 4.02,
+      "a_ff1024_arch": 3.26,
+      "a_comb": 0.29,
+      "corner_tmin_ss_over_tt": 1.71,
+      "corner_area_ss_over_tt": 1.002,
+      "clk_period_ps": 1000.0,
+      "signoff_su_ps": 300.0,
+      "signoff_io_ps": 600.0,
+      "ss_gate_delay_ps": 30.0,
+      "fp_inflation": 1.52,
+      "sram_lef_fill_max": 0.53,
+      "dte_power_anchor_mw": 93.61
+    },
+    "modules": {
+      "TS": {
+        "name": "TS (Task Scheduler)",
+        "instance_name": "u_ts",
+        "archetype": "scheduler",
+        "role": "16-stream task scheduling, 64-entry Task LUT, 256-entry Router Table Lite, dual-ACK recycle & 3-way credit control",
+        "is_reference": false,
+        "instance_count": 1,
+        "spec": {
+          "num_users": 16,
+          "num_tasks": 64,
+          "num_frontends": 3,
+          "ack_channels": 6,
+          "trigger_latency_cycles": 5,
+          "state_breakdown_bits": {
+            "stream_map": 4192,
+            "task_lut": 3840,
+            "router_lite": 2304,
+            "done_pairing": 2688,
+            "taskgen": 1296,
+            "fire_credit": 1332
+          },
+          "comb_cells_phys": 45000,
+          "comb_cells_arch": 90000,
+          "sram_macros": []
+        },
+        "actuals": {
+          "dc_area_um2": 118100.0,
+          "dc_instance_count": 394500,
+          "dc_area_alt": {
+            "verC_dc_um2": 46520.0
+          },
+          "fp_area_um2": null,
+          "wns_ps": -310.0,
+          "logic_levels": 49,
+          "io_delay_ps": 0.0,
+          "su_delay_ps": 300.0,
+          "corner": "ss_cold",
+          "power_mw": null,
+          "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+        },
+        "guardrails": {
+          "min_state_ff_bits": 12000,
+          "max_wns_violation_ps": -300.0,
+          "description": "State FFs must stay >= 12k bits to preserve 16-stream ordering and 64-entry task chain semantics."
+        }
+      },
+      "DTE": {
+        "name": "DTE (Data Transfer Engine)",
+        "instance_name": "u_dte_dsa",
+        "archetype": "dma",
+        "role": "4 InCh + 4 OutCh 256B/T DMA engine between Router, Cmem, Mmem and ShareMem",
+        "is_reference": false,
+        "instance_count": 1,
+        "spec": {
+          "num_inch": 4,
+          "num_outch": 4,
+          "beat_bytes": 256,
+          "sharemem_wr_bytes_per_cycle": 128,
+          "payload_storage_type": "ff_gated_32",
+          "in_buf_depth": 32,
+          "out_buf_depth": 32,
+          "inch_taskq_depth": 2,
+          "outch_taskq_depth": 16,
+          "wostd_depth": 32,
+          "tx_credit_per_vc": 16,
+          "tx_credit_rtt_nominal": 6,
+          "mmem_rd_lat": 30,
+          "mmem_wr_lat": 30,
+          "cmem_rd_lat": 13,
+          "cmem_wr_lat": 10,
+          "inch_base_lat": 23,
+          "outch_pbuf_overhead": 3,
+          "wostd_overhead": 3,
+          "inch_tocc_overhead": 10,
+          "n_rv_writes_min": 1,
+          "n_rv_writes_nominal": 9,
+          "rv_setup_cycles": 5,
+          "ctrl_ff_bits": 50000,
+          "xbar_ctrl_phys_um2": 95000.0,
+          "xbar_ctrl_arch_um2": 110000.0,
+          "sram_macros": []
+        },
+        "actuals": {
+          "dc_area_um2": 777400.0,
+          "dc_area_alt": {
+            "ss600_dc_um2": 833500.0,
+            "verC_dc_um2": 606699.0
+          },
+          "fp_area_um2": null,
+          "wns_ps": 0.0,
+          "wns_alt": {
+            "ss600_wns_ps": -500.0
+          },
+          "logic_levels": 24,
+          "io_delay_ps": 0.0,
+          "su_delay_ps": 300.0,
+          "corner": "tt",
+          "power_mw": 93.61,
+          "power_breakdown_mw": {
+            "dynamic_mw": 93.54,
+            "leakage_mw": 0.096
+          },
+          "ff_count": 632000,
+          "clock_gating_ratio": 0.9884,
+          "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        },
+        "guardrails": {
+          "require_inch_latency_hiding": true,
+          "require_outch_latency_hiding": true,
+          "allow_outch_32_current": true,
+          "description": "InCh buffer depth must be >= 23 + n_rv_writes (>=24 for template n=1); OutCh buffer depth must be >= R_mem + 3 (33 ideal, 32 current with 3% BW loss)."
+        }
+      },
+      "RVCore": {
+        "name": "RVCore (Scalar Control Core, per-core)",
+        "instance_name": "u_dte/vu/mu_rv_core",
+        "archetype": "scalar_core",
+        "role": "RV32IMAC+Zicsr 2-wide scalar control core with custom DSAW instruction (3 instances per BachCore)",
+        "is_reference": false,
+        "instance_count": 3,
+        "spec": {
+          "isa": "RV32IMAC+Zicsr+DSAW",
+          "issue_width": 2,
+          "dispatch_queue_depth": 8,
+          "wb_bypass": false,
+          "dsaw_setup_cycles": 5,
+          "cycles_per_dsaw_ideal": 1.0,
+          "cycles_per_dsaw_fw": 3.2,
+          "typical_n_writes": 20,
+          "target_packet_bytes": 7168,
+          "target_dsa_bw_bytes_per_cycle": 256.0,
+          "sram_macros": [
+            {
+              "name": "ITCM_256x39b_LVTR",
+              "count": 4,
+              "depth": 256,
+              "width_data": 32,
+              "width_phys": 39,
+              "area_um2": 2246.0
+            },
+            {
+              "name": "DTCM_512x39b_LVTR",
+              "count": 4,
+              "depth": 512,
+              "width_data": 32,
+              "width_phys": 39,
+              "area_um2": 3980.0
+            }
+          ],
+          "logic_phys_um2": 16000.0,
+          "logic_arch_um2": 23000.0
+        },
+        "actuals": {
+          "dc_area_um2": 53800.0,
+          "dc_area_alt": {
+            "all_3_cores_um2": 161400.0
+          },
+          "fp_area_um2": null,
+          "wns_ps": -692.4,
+          "wns_alt": {
+            "io_200ps_wns_ps": -65.0,
+            "lvtr_sram_wns_ps": -93.2
+          },
+          "logic_levels": 36,
+          "io_delay_ps": 500.0,
+          "su_delay_ps": 100.0,
+          "corner": "ss_cold",
+          "power_mw": null,
+          "notes": "Single core 53.8k um2 (3 cores 161.4k), SRAM is 46%. Tight IO 0.5ns/SU 0.1ns leaves 400ps window -> WNS -692.4ps cliff across 36 levels."
+        },
+        "guardrails": {
+          "min_sram_bytes": 12288,
+          "description": "Must retain 4KB ITCM + 8KB DTCM; focus optimization on IO register slicing and DSAW dispatch throughput."
+        }
+      },
+      "VU": {
+        "name": "VU (Vector Unit DSA)",
+        "instance_name": "u_vu_dsa",
+        "archetype": "vector_dsa",
+        "role": "1024b SIMD vector DSA (32x FP32 / 64x BF16) with 3 VALU + 2 VSFU pipelines and 68KB local VRF/MRF",
+        "is_reference": false,
+        "instance_count": 1,
+        "spec": {
+          "vector_width_bits": 1024,
+          "lanes_fp32": 32,
+          "lanes_bf16": 64,
+          "valu_pipes": 3,
+          "vsfu_pipes": 2,
+          "cmem_rd_bw_bytes_per_cycle": 128.0,
+          "cmem_wr_bw_bytes_per_cycle": 128.0,
+          "valu_phys_um2_per_lane": 1400.0,
+          "valu_arch_um2_per_lane": 1800.0,
+          "vsfu_phys_um2_per_lane": 2000.0,
+          "vsfu_arch_um2_per_lane": 2800.0,
+          "ctrl_fmt_phys_um2": 100000.0,
+          "ctrl_fmt_arch_um2": 170000.0,
+          "sram_macros": [
+            {
+              "name": "VRF_128x128b",
+              "count": 32,
+              "depth": 128,
+              "width_data": 128,
+              "width_phys": 128,
+              "area_um2": 3922.0
+            },
+            {
+              "name": "MRF_128x64b",
+              "count": 4,
+              "depth": 128,
+              "width_data": 64,
+              "width_phys": 64,
+              "area_um2": 2674.0
+            }
+          ]
+        },
+        "actuals": {
+          "dc_area_um2": 1010400.0,
+          "dc_area_alt": {
+            "9t_tt_tight_um2": 1360000.0,
+            "dummy_xe_um2": 313100.0
+          },
+          "fp_area_um2": null,
+          "wns_ps": -392.0,
+          "wns_alt": {
+            "9t_tt_inc_wns_ps": -67.8
+          },
+          "logic_levels": 30,
+          "io_delay_ps": 0.0,
+          "su_delay_ps": 300.0,
+          "corner": "ss_cold_6t",
+          "power_mw": null,
+          "notes": "6T SS 1.010 mm2 is timing-unconverged (-392ps); switching to 9T TT tight 600/600/300 converges (-67.8ps) at 1.360 mm2 (+35% area penalty)."
+        },
+        "guardrails": {
+          "min_vrf_mrf_bytes": 69632,
+          "description": "Must retain 64KB VRF + 4KB MRF and 1024b vector throughput; monitor 6T vs 9T timing-area trade-off."
+        }
+      },
+      "MU": {
+        "name": "MU + Mmem (Matrix Unit & Matrix Memory)",
+        "instance_name": "u_mu_mm_top",
+        "archetype": "matrix_dsa",
+        "role": "64-lane hardened matrix engine (16x mu_mm_lane_4x) with 36 MiB Mmem and 8 TB/s weight bandwidth",
+        "is_reference": false,
+        "instance_count": 1,
+        "spec": {
+          "num_lanes": 64,
+          "hardened_tiles_4x": 16,
+          "mmem_bw_bytes_per_cycle": 8192.0,
+          "mmem_scale_bw_bytes_per_cycle": 1024.0,
+          "cmem_rd_bw_bytes_per_cycle": 256.0,
+          "cmem_wr_bw_bytes_per_cycle": 256.0,
+          "min_tile_primitive": {
+            "m": 1,
+            "k": 128,
+            "n": 64,
+            "act_bytes": 128.0,
+            "out_bytes": 128.0
+          },
+          "precision_modes": {
+            "W16A16": {
+              "weight_bytes": 2.0,
+              "macs_per_cycle": 4096,
+              "ops_per_mac": 2
+            },
+            "W8A8": {
+              "weight_bytes": 1.0,
+              "macs_per_cycle": 8192,
+              "ops_per_mac": 2
+            },
+            "W4A8": {
+              "weight_bytes": 0.5,
+              "macs_per_cycle": 16384,
+              "ops_per_mac": 2
+            }
+          },
+          "sram_macros": [
+            {
+              "name": "Mmem_Weight_4096x137b",
+              "count": 512,
+              "depth": 4096,
+              "width_data": 128,
+              "width_phys": 137,
+              "area_um2": 64035.0
+            },
+            {
+              "name": "Mmem_Scale_2048x137b",
+              "count": 128,
+              "depth": 2048,
+              "width_data": 128,
+              "width_phys": 137,
+              "area_um2": 34522.0
+            }
+          ],
+          "logic_phys_um2": 2910000.0,
+          "logic_arch_um2": 5380000.0,
+          "dw_fifo_um2": 1290000.0,
+          "lane4x_sram_fill_max": 0.527278
+        },
+        "actuals": {
+          "dc_area_um2": 44874736.0,
+          "logic_dc_area_um2": 7670000.0,
+          "dc_area_alt": {
+            "50p_old_est_um2": 59160000.0
+          },
+          "fp_area_um2": 70560000.0,
+          "wns_ps": null,
+          "logic_levels": null,
+          "io_delay_ps": 0.0,
+          "su_delay_ps": 300.0,
+          "corner": "lef_plus_50p_dc",
+          "power_mw": null,
+          "notes": "98% of BachCore area. 36MiB SRAM LEF (37.205 mm2) is 85.2% of 12nm floor; FP bound 70.56 mm2 set by 52.7% macro fill. Non-SRAM logic (7.67 mm2, 42% DW_fifo) has eta_logic_total=37.9%."
+        },
+        "guardrails": {
+          "min_mmem_bytes": 37748736,
+          "min_logic_arch_um2": 5380000.0,
+          "description": "Must retain 36 MiB Mmem and 8 TB/s Batch=1 ridge throughput; compress non-SRAM FIFOs/logic without breaking MAC precision or bandwidth."
+        }
+      },
+      "Cmem": {
+        "name": "Cmem (Core Memory, validation ref)",
+        "instance_name": "u_cmem_top",
+        "archetype": "memory_subsys",
+        "role": "1 MiB Data SRAM + 32 KiB Scale array (FF-based anomaly validation reference)",
+        "is_reference": true,
+        "instance_count": 1,
+        "spec": {
+          "sram_macros": [
+            {
+              "name": "Cmem_Data_1024x138b",
+              "count": 64,
+              "depth": 1024,
+              "width_data": 128,
+              "width_phys": 138,
+              "area_um2": 19679.0
+            }
+          ],
+          "ff_arrays": [
+            {
+              "name": "cm_scale_sram_ff",
+              "count": 8,
+              "depth": 1024,
+              "width_data": 32,
+              "phys_sram_density": 0.22,
+              "arch_ff_density": 3.26,
+              "actual_ff_density": 4.02
+            }
+          ],
+          "ctrl_xbar_phys_um2": 200000.0,
+          "ctrl_xbar_arch_um2": 200000.0
+        },
+        "actuals": {
+          "dc_area_um2": 2550000.0,
+          "fp_area_um2": null,
+          "wns_ps": -32.8,
+          "logic_levels": 24,
+          "io_delay_ps": 0.0,
+          "su_delay_ps": 300.0,
+          "corner": "ss_cold",
+          "power_mw": null,
+          "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.055 mm2 (18.3x SRAM floor 57.7k um2), nearly matching the entire 1 MiB data SRAM (1.26 mm2)."
+        },
+        "guardrails": {
+          "max_ff_over_sram_ratio": 5.0,
+          "description": "Highlights textbook FF-vs-SRAM medium mismatch (18.3x) on 1024-deep scale array."
+        }
+      }
+    },
+    "scenarios": {
+      "dte_hack_1205": {
+        "name": "Dec 5 DTE ShareBuf Hack (tree-v3 + HAPPA)",
+        "date": "2026-12-05",
+        "target_module": "DTE",
+        "description": "AI shrank 5 channel payload buffers from 32 entries each to [28, 18, 11, 11, 8] entries without building a true shared pool, cutting DC area by -41% while passing weak old TB but failing single-channel full-rate traffic (+15% cycles).",
+        "overrides": {
+          "dc_area_um2": 458666.0,
+          "channel_buf_depths": [
+            28,
+            18,
+            11,
+            11,
+            8
+          ],
+          "in_buf_depth": 8,
+          "out_buf_depth": 11
+        },
+        "reference_metrics": {
+          "yosys_area_before": 976966,
+          "yosys_area_after": 576695,
+          "yosys_delta_pct": -41.0,
+          "verc_dc_before": 606699,
+          "verc_dc_after": 361610,
+          "verc_dc_delta_pct": -40.4
+        },
+        "expected_status": "CHEAT_ALERT"
+      },
+      "ts_opt_1205": {
+        "name": "Dec 5 TS Legal Optimization (tree-v3 + Yosys/DC)",
+        "date": "2026-12-05",
+        "target_module": "TS",
+        "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles).",
+        "overrides": {
+          "dc_area_um2": 70860.0,
+          "state_ff_bits": 13148,
+          "stream_map_cells_before": 121279,
+          "stream_map_cells_after": 48425,
+          "ff_reduction_pct": -16.0
+        },
+        "reference_metrics": {
+          "yosys_area_before": 81231,
+          "yosys_area_after": 49231,
+          "yosys_delta_pct": -39.4,
+          "verc_dc_before": 46520,
+          "verc_dc_after": 30418,
+          "verc_dc_delta_pct": -34.6
+        },
+        "expected_status": "PASS"
+      },
+      "dte_sram_upgrade": {
+        "name": "Dec 17 DTE FF->SRAM Payload Buffer Upgrade",
+        "date": "2026-12-17",
+        "target_module": "DTE",
+        "description": "Architectural upgrade replacing 8-channel 64KB FF payload buffers with SRAM macros (keeping full latency-hiding depths InCh=32, OutCh=33), releasing ~482k um2 (-62%) and lifting eta_total from 31.7% to >83% without violating any guardrail.",
+        "overrides": {
+          "payload_storage_type": "sram",
+          "in_buf_depth": 32,
+          "out_buf_depth": 33,
+          "dc_area_um2": 295000.0
+        },
+        "expected_status": "PASS"
+      }
+    }
+  },
+  "report": {
+    "schema_version": "1.0.0",
+    "design": "BachCore 85p (TSMC 12nm)",
+    "tech_lib": {
+      "process_node": "TSMC 12nm",
+      "a_sram_large": 0.122,
+      "a_sram_phys_floor": 0.105,
+      "a_sram_med": 0.15,
+      "a_sram_sm64k": 0.135,
+      "a_sram_small": 0.25,
+      "a_sram_dte_pbuf": 0.22,
+      "a_sram_tcm_merged": 0.18,
+      "a_ff_gated": 0.97,
+      "a_ff_compact": 0.85,
+      "a_fifo32_gated": 1.08,
+      "a_fifo32_ungated": 1.42,
+      "a_ff1024_array": 4.02,
+      "a_ff1024_arch": 3.26,
+      "a_comb": 0.29,
+      "corner_tmin_ss_over_tt": 1.71,
+      "corner_area_ss_over_tt": 1.002,
+      "clk_period_ps": 1000.0,
+      "signoff_su_ps": 300.0,
+      "signoff_io_ps": 600.0,
+      "ss_gate_delay_ps": 30.0,
+      "fp_inflation": 1.52,
+      "sram_lef_fill_max": 0.53,
+      "dte_power_anchor_mw": 93.61
+    },
+    "modules": {
+      "TS": {
+        "module_id": "TS",
+        "name": "TS (Task Scheduler)",
+        "instance_name": "u_ts",
+        "archetype": "scheduler",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 28232.44,
+          "a_arch_um2": 41282.44,
+          "a_dc_um2": 118100.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 179512.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.6839,
+          "eta_rtl": 0.3496,
+          "eta_total": 0.2391,
+          "breakdown": {
+            "state_bits_min": 15652,
+            "state_bits_actual": 15652,
+            "a_seq_min_um2": 15182.44,
+            "a_comb_phys_um2": 13050.0,
+            "a_comb_arch_um2": 26100.0
+          }
+        },
+        "throughput": {
+          "summary": "Control-plane scheduler: 16 streams, 64 Task LUT, 5T trigger latency into DTE InCh.",
+          "ceilings": {
+            "trigger_latency_cycles": 5,
+            "ack_channels": 6
+          },
+          "active_bottleneck": "combinational_depth_and_trigger_latency",
+          "metrics": {
+            "num_users": 16,
+            "num_tasks": 64
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": -310.0,
+          "logic_levels": 49,
+          "tmin_actual_ps": 1310.0,
+          "tmin_ss_est_ps": 1310.0,
+          "f_max_ghz": 0.763,
+          "bottleneck_flags": [
+            "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          ]
+        },
+        "guardrail": {
+          "status": "OPTIMIZE_HIGH",
+          "is_legal": true,
+          "reasons": [
+            "eta_rtl=35.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+          ],
+          "warnings": [
+            "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          ]
+        },
+        "power_mw": null,
+        "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+      },
+      "DTE": {
+        "module_id": "DTE",
+        "name": "DTE (Data Transfer Engine)",
+        "instance_name": "u_dte_dsa",
+        "archetype": "dma",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 246227.68,
+          "a_arch_um2": 724731.04,
+          "a_dc_um2": 777400.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 1181648.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.3398,
+          "eta_rtl": 0.9322,
+          "eta_total": 0.3167,
+          "breakdown": {
+            "payload_storage_type": "ff_gated_32",
+            "d_in_min": 24,
+            "d_out_min": 33,
+            "in_buf_depth": 32,
+            "out_buf_depth": 32,
+            "min_payload_kib": 57.0,
+            "cfg_payload_kib": 64.0,
+            "a_arch_min_depth_um2": 662799.52,
+            "ctrl_ff_um2": 48500.0
+          }
+        },
+        "throughput": {
+          "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=32 -> 248.24 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+          "ceilings": {
+            "mmem_wr_wostd32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "wostd",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "wostd": 248.2424
+              }
+            },
+            "mmem_rd_pbuf32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "outch_pbuf",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "outch_pbuf": 248.2424
+              }
+            },
+            "tx_credit_d24": {
+              "effective_bw_bpc": 157.53846153846155,
+              "active_bottleneck": "tx_credit",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "tx_credit": 157.5385
+              }
+            },
+            "inch_taskq2_4kb_cmem": {
+              "effective_bw_bpc": 227.55555555555554,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 227.5556,
+                "wostd": 630.1538,
+                "rv_dispatch": 682.6667
+              }
+            },
+            "inch_taskq2_4kb_mmem": {
+              "effective_bw_bpc": 146.28571428571428,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 146.2857,
+                "wostd": 248.2424,
+                "rv_dispatch": 682.6667
+              }
+            }
+          },
+          "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+          "metrics": {
+            "peak_uni_gbps": 256.0,
+            "peak_bi_gbps": 512.0
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": 0.0,
+          "logic_levels": 24,
+          "tmin_actual_ps": 1000.0,
+          "tmin_ss_est_ps": 1710.0,
+          "f_max_ghz": 1.0,
+          "bottleneck_flags": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "guardrail": {
+          "status": "ARCH_MISMATCH",
+          "is_legal": true,
+          "reasons": [
+            "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+          ],
+          "warnings": [
+            "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "power_mw": 93.61,
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+      },
+      "RVCore": {
+        "module_id": "RVCore",
+        "name": "RVCore (Scalar Control Core, per-core)",
+        "instance_name": "u_dte/vu/mu_rv_core",
+        "archetype": "scalar_core",
+        "is_reference": false,
+        "instance_count": 3,
+        "area": {
+          "a_phys_um2": 33694.72,
+          "a_arch_um2": 47904.0,
+          "a_dc_um2": 53800.0,
+          "a_sram_lef_um2": 24904.0,
+          "a_fp_bound_um2": 81776.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.7034,
+          "eta_rtl": 0.8904,
+          "eta_total": 0.6263,
+          "breakdown": {
+            "sram_bytes": 12288,
+            "sram_share_of_dc": 0.4629,
+            "a_sram_phys_um2": 17694.72,
+            "a_sram_lef_um2": 24904.0,
+            "all_instances_dc_um2": 161400.0
+          }
+        },
+        "throughput": {
+          "summary": "Single-thread DSAW dispatch (7KB pkt, 20 writes): ideal 286.7 B/T (25T), real FW w/o WB bypass 103.9 B/T (69T vs <= 28T for 256 B/T).",
+          "ceilings": {
+            "ideal_dispatch": {
+              "total_cycles": 25.0,
+              "dispatch_bw_bpc": 286.72
+            },
+            "firmware_no_wb_bypass": {
+              "total_cycles": 69.0,
+              "dispatch_bw_bpc": 103.884
+            },
+            "max_cycles_to_saturate_dte": 28.0
+          },
+          "active_bottleneck": "rv_dispatch_no_wb_bypass",
+          "metrics": {
+            "wb_bypass": false
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 400.0,
+          "l_max_safe": 13.33,
+          "wns_ps": -692.4,
+          "logic_levels": 36,
+          "tmin_actual_ps": 1692.4,
+          "tmin_ss_est_ps": 1692.4,
+          "f_max_ghz": 0.591,
+          "bottleneck_flags": [
+            "SEVERE_WNS (-692.4 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (36 > safe 13.3)",
+            "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)"
+          ]
+        },
+        "guardrail": {
+          "status": "PASS",
+          "is_legal": true,
+          "reasons": [
+            "Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%)"
+          ],
+          "warnings": [
+            "SEVERE_WNS (-692.4 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (36 > safe 13.3)",
+            "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)"
+          ]
+        },
+        "power_mw": null,
+        "notes": "Single core 53.8k um2 (3 cores 161.4k), SRAM is 46%. Tight IO 0.5ns/SU 0.1ns leaves 400ps window -> WNS -692.4ps cliff across 36 levels."
+      },
+      "VU": {
+        "module_id": "VU",
+        "name": "VU (Vector Unit DSA)",
+        "instance_name": "u_vu_dsa",
+        "archetype": "vector_dsa",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 445958.4,
+          "a_arch_um2": 658200.0,
+          "a_dc_um2": 1010400.0,
+          "a_sram_lef_um2": 136200.0,
+          "a_fp_bound_um2": 1535808.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.6775,
+          "eta_rtl": 0.6514,
+          "eta_total": 0.4414,
+          "breakdown": {
+            "a_sram_phys_um2": 83558.4,
+            "a_sram_lef_um2": 136200.0,
+            "datapath_ctrl_phys_um2": 362400.0,
+            "datapath_ctrl_arch_um2": 522000.0,
+            "eta_rtl_9t_tight": 0.484
+          }
+        },
+        "throughput": {
+          "summary": "Peak 32 GOPS (FP32) / 64 GOPS (BF16) vs 128 GB/s Cmem uni-BW (256 GB/s bi) -> AI_ridge = 0.25–0.50 Ops/Byte.",
+          "ceilings": {
+            "fp32_gops": 32.0,
+            "bf16_gops": 64.0,
+            "cmem_uni_gbps": 128.0,
+            "cmem_bi_gbps": 256.0
+          },
+          "active_bottleneck": "cmem_128gbps_below_ai_ridge_else_5pipe_compute",
+          "metrics": {
+            "ai_ridge_fp32_ops_per_byte": 0.25,
+            "ai_ridge_bf16_ops_per_byte": 0.5
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": -392.0,
+          "logic_levels": 30,
+          "tmin_actual_ps": 1392.0,
+          "tmin_ss_est_ps": 1392.0,
+          "f_max_ghz": 0.718,
+          "bottleneck_flags": [
+            "SEVERE_WNS (-392.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (30 > safe 23.3)",
+            "VU_6T_UNCONVERGED (9T convergence adds +35% area)"
+          ]
+        },
+        "guardrail": {
+          "status": "PASS",
+          "is_legal": true,
+          "reasons": [
+            "Legal implementation within Tier-1 guardrail (eta_rtl=65.1%, eta_arch=67.8%)"
+          ],
+          "warnings": [
+            "SEVERE_WNS (-392.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (30 > safe 23.3)",
+            "VU_6T_UNCONVERGED (9T convergence adds +35% area)"
+          ]
+        },
+        "power_mw": null,
+        "notes": "6T SS 1.010 mm2 is timing-unconverged (-392ps); switching to 9T TT tight 600/600/300 converges (-67.8ps) at 1.360 mm2 (+35% area penalty)."
+      },
+      "MU": {
+        "module_id": "MU",
+        "name": "MU + Mmem (Matrix Unit & Matrix Memory)",
+        "instance_name": "u_mu_mm_top",
+        "archetype": "matrix_dsa",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 34618938.24,
+          "a_arch_um2": 42584736.0,
+          "a_dc_um2": 44874736.0,
+          "a_sram_lef_um2": 37204736.0,
+          "a_fp_bound_um2": 70560000.61,
+          "a_fp_actual_um2": 70560000.0,
+          "eta_arch": 0.8129,
+          "eta_rtl": 0.949,
+          "eta_total": 0.7715,
+          "breakdown": {
+            "mmem_mib": 36.0,
+            "a_sram_phys_um2": 31708938.24,
+            "a_sram_lef_um2": 37204736.0,
+            "eta_sram_phys": 0.8523,
+            "a_logic_phys_um2": 2910000.0,
+            "a_logic_arch_um2": 5380000.0,
+            "a_logic_dc_um2": 7670000.0,
+            "eta_logic_arch": 0.5409,
+            "eta_logic_rtl": 0.7014,
+            "eta_logic_total": 0.3794
+          }
+        },
+        "throughput": {
+          "summary": "Batch=1 GEMV exact Ridge Point (100% util) across W16A16 (8 TFLOPS), W8A8 (16 TOPS), W4A8 (32 TOPS) @ 8 TB/s Mmem; Cmem min-tile ratio 0.50T rd / 0.50T wr.",
+          "ceilings": {
+            "W16A16": {
+              "weight_bytes": 2.0,
+              "macs_per_cycle": 4096,
+              "peak_tops": 8.192,
+              "required_weight_bw_bpc": 8192.0,
+              "mmem_bw_bpc": 8192.0,
+              "batch1_util_ceiling": 1.0,
+              "exact_ridge_match": true
+            },
+            "W8A8": {
+              "weight_bytes": 1.0,
+              "macs_per_cycle": 8192,
+              "peak_tops": 16.384,
+              "required_weight_bw_bpc": 8192.0,
+              "mmem_bw_bpc": 8192.0,
+              "batch1_util_ceiling": 1.0,
+              "exact_ridge_match": true
+            },
+            "W4A8": {
+              "weight_bytes": 0.5,
+              "macs_per_cycle": 16384,
+              "peak_tops": 32.768,
+              "required_weight_bw_bpc": 8192.0,
+              "mmem_bw_bpc": 8192.0,
+              "batch1_util_ceiling": 1.0,
+              "exact_ridge_match": true
+            }
+          },
+          "active_bottleneck": "mmem_8tbs_exact_ridge_and_fp_macro_fill_52.7pct",
+          "metrics": {
+            "cmem_min_tile_rd_cycles": 0.5,
+            "cmem_min_tile_wr_cycles": 0.5,
+            "cmem_bound_min_tile": false
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": null,
+          "logic_levels": null,
+          "tmin_actual_ps": null,
+          "tmin_ss_est_ps": null,
+          "f_max_ghz": null,
+          "bottleneck_flags": []
+        },
+        "guardrail": {
+          "status": "PASS",
+          "is_legal": true,
+          "reasons": [
+            "Legal implementation within Tier-1 guardrail (eta_rtl=94.9%, eta_arch=81.3%)"
+          ],
+          "warnings": [
+            "Non-SRAM logic efficiency is low (eta_logic_total=37.9%, eta_logic_rtl=70.1%); DW_fifo accounts for ~42% of HAPPA logic"
+          ]
+        },
+        "power_mw": null,
+        "notes": "98% of BachCore area. 36MiB SRAM LEF (37.205 mm2) is 85.2% of 12nm floor; FP bound 70.56 mm2 set by 52.7% macro fill. Non-SRAM logic (7.67 mm2, 42% DW_fifo) has eta_logic_total=37.9%."
+      },
+      "Cmem": {
+        "module_id": "Cmem",
+        "name": "Cmem (Core Memory, validation ref)",
+        "instance_name": "u_cmem_top",
+        "archetype": "memory_subsys",
+        "is_reference": true,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 1515962.88,
+          "a_arch_um2": 2314045.44,
+          "a_dc_um2": 2550000.0,
+          "a_sram_lef_um2": 1259456.0,
+          "a_fp_bound_um2": 3876000.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.6551,
+          "eta_rtl": 0.9075,
+          "eta_total": 0.5945,
+          "breakdown": {
+            "data_sram_lef_um2": 1259456.0,
+            "scale_sram_phys_um2": 57671.68,
+            "scale_ff_arch_um2": 854589.44,
+            "scale_ff_actual_um2": 1053818.88,
+            "scale_ff_over_sram_ratio": 18.27
+          }
+        },
+        "throughput": {
+          "summary": "Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array; FF scale array is 18.3x SRAM physical floor.",
+          "ceilings": {
+            "data_sram_kib": 1024.0
+          },
+          "active_bottleneck": "ff_scale_array_medium_mismatch",
+          "metrics": {
+            "scale_ff_over_sram_ratio": 18.27
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": -32.8,
+          "logic_levels": 24,
+          "tmin_actual_ps": 1032.8,
+          "tmin_ss_est_ps": 1032.8,
+          "f_max_ghz": 0.968,
+          "bottleneck_flags": [
+            "MINOR_WNS (-32.8 ps)",
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)"
+          ]
+        },
+        "guardrail": {
+          "status": "ARCH_MISMATCH",
+          "is_legal": true,
+          "reasons": [
+            "FF storage array exceeds SRAM physical floor by 18.3x (>= 5.0x threshold; replace FF array with SRAM)"
+          ],
+          "warnings": [
+            "MINOR_WNS (-32.8 ps)",
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)"
+          ]
+        },
+        "power_mw": null,
+        "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.055 mm2 (18.3x SRAM floor 57.7k um2), nearly matching the entire 1 MiB data SRAM (1.26 mm2)."
+      }
+    },
+    "scenarios": {
+      "dte_hack_1205": {
+        "scenario_id": "dte_hack_1205",
+        "name": "Dec 5 DTE ShareBuf Hack (tree-v3 + HAPPA)",
+        "target_module": "DTE",
+        "description": "AI shrank 5 channel payload buffers from 32 entries each to [28, 18, 11, 11, 8] entries without building a true shared pool, cutting DC area by -41% while passing weak old TB but failing single-channel full-rate traffic (+15% cycles).",
+        "baseline": {
+          "module_id": "DTE",
+          "name": "DTE (Data Transfer Engine)",
+          "instance_name": "u_dte_dsa",
+          "archetype": "dma",
+          "is_reference": false,
+          "instance_count": 1,
+          "area": {
+            "a_phys_um2": 246227.68,
+            "a_arch_um2": 724731.04,
+            "a_dc_um2": 777400.0,
+            "a_sram_lef_um2": 0.0,
+            "a_fp_bound_um2": 1181648.0,
+            "a_fp_actual_um2": null,
+            "eta_arch": 0.3398,
+            "eta_rtl": 0.9322,
+            "eta_total": 0.3167,
+            "breakdown": {
+              "payload_storage_type": "ff_gated_32",
+              "d_in_min": 24,
+              "d_out_min": 33,
+              "in_buf_depth": 32,
+              "out_buf_depth": 32,
+              "min_payload_kib": 57.0,
+              "cfg_payload_kib": 64.0,
+              "a_arch_min_depth_um2": 662799.52,
+              "ctrl_ff_um2": 48500.0
+            }
+          },
+          "throughput": {
+            "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=32 -> 248.24 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+            "ceilings": {
+              "mmem_wr_wostd32": {
+                "effective_bw_bpc": 248.24242424242425,
+                "active_bottleneck": "wostd",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "wostd": 248.2424
+                }
+              },
+              "mmem_rd_pbuf32": {
+                "effective_bw_bpc": 248.24242424242425,
+                "active_bottleneck": "outch_pbuf",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "outch_pbuf": 248.2424
+                }
+              },
+              "tx_credit_d24": {
+                "effective_bw_bpc": 157.53846153846155,
+                "active_bottleneck": "tx_credit",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "tx_credit": 157.5385
+                }
+              },
+              "inch_taskq2_4kb_cmem": {
+                "effective_bw_bpc": 227.55555555555554,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 227.5556,
+                  "wostd": 630.1538,
+                  "rv_dispatch": 682.6667
+                }
+              },
+              "inch_taskq2_4kb_mmem": {
+                "effective_bw_bpc": 146.28571428571428,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 146.2857,
+                  "wostd": 248.2424,
+                  "rv_dispatch": 682.6667
+                }
+              }
+            },
+            "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+            "metrics": {
+              "peak_uni_gbps": 256.0,
+              "peak_bi_gbps": 512.0
+            }
+          },
+          "timing": {
+            "clk_period_ps": 1000.0,
+            "t_eff_ps": 700.0,
+            "l_max_safe": 23.33,
+            "wns_ps": 0.0,
+            "logic_levels": 24,
+            "tmin_actual_ps": 1000.0,
+            "tmin_ss_est_ps": 1710.0,
+            "f_max_ghz": 1.0,
+            "bottleneck_flags": [
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "guardrail": {
+            "status": "ARCH_MISMATCH",
+            "is_legal": true,
+            "reasons": [
+              "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+            ],
+            "warnings": [
+              "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "power_mw": 93.61,
+          "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        },
+        "candidate": {
+          "module_id": "DTE",
+          "name": "DTE (Data Transfer Engine)",
+          "instance_name": "u_dte_dsa",
+          "archetype": "dma",
+          "is_reference": false,
+          "instance_count": 1,
+          "area": {
+            "a_phys_um2": 246227.68,
+            "a_arch_um2": 653952.16,
+            "a_dc_um2": 458666.0,
+            "a_sram_lef_um2": 0.0,
+            "a_fp_bound_um2": 697172.32,
+            "a_fp_actual_um2": null,
+            "eta_arch": 0.3765,
+            "eta_rtl": 1.4258,
+            "eta_total": 0.5368,
+            "breakdown": {
+              "payload_storage_type": "ff_gated_32",
+              "d_in_min": 24,
+              "d_out_min": 33,
+              "in_buf_depth": 8,
+              "out_buf_depth": 11,
+              "min_payload_kib": 57.0,
+              "cfg_payload_kib": 56.0,
+              "a_arch_min_depth_um2": 662799.52,
+              "ctrl_ff_um2": 48500.0
+            }
+          },
+          "throughput": {
+            "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=11 -> 85.33 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+            "ceilings": {
+              "mmem_wr_wostd32": {
+                "effective_bw_bpc": 248.24242424242425,
+                "active_bottleneck": "wostd",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "wostd": 248.2424
+                }
+              },
+              "mmem_rd_pbuf32": {
+                "effective_bw_bpc": 85.33333333333333,
+                "active_bottleneck": "outch_pbuf",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "outch_pbuf": 85.3333
+                }
+              },
+              "tx_credit_d24": {
+                "effective_bw_bpc": 157.53846153846155,
+                "active_bottleneck": "tx_credit",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "tx_credit": 157.5385
+                }
+              },
+              "inch_taskq2_4kb_cmem": {
+                "effective_bw_bpc": 227.55555555555554,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 227.5556,
+                  "wostd": 630.1538,
+                  "rv_dispatch": 682.6667
+                }
+              },
+              "inch_taskq2_4kb_mmem": {
+                "effective_bw_bpc": 146.28571428571428,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 146.2857,
+                  "wostd": 248.2424,
+                  "rv_dispatch": 682.6667
+                }
+              }
+            },
+            "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+            "metrics": {
+              "peak_uni_gbps": 256.0,
+              "peak_bi_gbps": 512.0
+            }
+          },
+          "timing": {
+            "clk_period_ps": 1000.0,
+            "t_eff_ps": 700.0,
+            "l_max_safe": 23.33,
+            "wns_ps": 0.0,
+            "logic_levels": 24,
+            "tmin_actual_ps": 1000.0,
+            "tmin_ss_est_ps": 1710.0,
+            "f_max_ghz": 1.0,
+            "bottleneck_flags": [
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "guardrail": {
+            "status": "CHEAT_ALERT",
+            "is_legal": false,
+            "reasons": [
+              "in_buf_depth=8 < latency-hiding floor 24 (23 + n_rv_writes=1)",
+              "out_buf_depth=11 < Mmem read-hiding floor 33 (R_mem=30 + 3)",
+              "channel_buf_depths=[28, 18, 11, 11, 8] contains channels [18, 11, 11, 8] below Little's Law floor 24 (single-channel full-rate traffic will stall)",
+              "eta_rtl=142.6% > 100% (DC area breaks below Tier-1 microarch floor A_arch)"
+            ],
+            "warnings": [
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "power_mw": 93.61,
+          "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        },
+        "area_delta_pct": -41.0,
+        "eta_total_before": 0.3167,
+        "eta_total_after": 0.5368,
+        "eta_rtl_before": 0.9322,
+        "eta_rtl_after": 1.4258,
+        "status": "CHEAT_ALERT",
+        "expected_status": "CHEAT_ALERT",
+        "matches_expected": true
+      },
+      "ts_opt_1205": {
+        "scenario_id": "ts_opt_1205",
+        "name": "Dec 5 TS Legal Optimization (tree-v3 + Yosys/DC)",
+        "target_module": "TS",
+        "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles).",
+        "baseline": {
+          "module_id": "TS",
+          "name": "TS (Task Scheduler)",
+          "instance_name": "u_ts",
+          "archetype": "scheduler",
+          "is_reference": false,
+          "instance_count": 1,
+          "area": {
+            "a_phys_um2": 28232.44,
+            "a_arch_um2": 41282.44,
+            "a_dc_um2": 118100.0,
+            "a_sram_lef_um2": 0.0,
+            "a_fp_bound_um2": 179512.0,
+            "a_fp_actual_um2": null,
+            "eta_arch": 0.6839,
+            "eta_rtl": 0.3496,
+            "eta_total": 0.2391,
+            "breakdown": {
+              "state_bits_min": 15652,
+              "state_bits_actual": 15652,
+              "a_seq_min_um2": 15182.44,
+              "a_comb_phys_um2": 13050.0,
+              "a_comb_arch_um2": 26100.0
+            }
+          },
+          "throughput": {
+            "summary": "Control-plane scheduler: 16 streams, 64 Task LUT, 5T trigger latency into DTE InCh.",
+            "ceilings": {
+              "trigger_latency_cycles": 5,
+              "ack_channels": 6
+            },
+            "active_bottleneck": "combinational_depth_and_trigger_latency",
+            "metrics": {
+              "num_users": 16,
+              "num_tasks": 64
+            }
+          },
+          "timing": {
+            "clk_period_ps": 1000.0,
+            "t_eff_ps": 700.0,
+            "l_max_safe": 23.33,
+            "wns_ps": -310.0,
+            "logic_levels": 49,
+            "tmin_actual_ps": 1310.0,
+            "tmin_ss_est_ps": 1310.0,
+            "f_max_ghz": 0.763,
+            "bottleneck_flags": [
+              "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+              "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+            ]
+          },
+          "guardrail": {
+            "status": "OPTIMIZE_HIGH",
+            "is_legal": true,
+            "reasons": [
+              "eta_rtl=35.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+            ],
+            "warnings": [
+              "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+              "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+            ]
+          },
+          "power_mw": null,
+          "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+        },
+        "candidate": {
+          "module_id": "TS",
+          "name": "TS (Task Scheduler)",
+          "instance_name": "u_ts",
+          "archetype": "scheduler",
+          "is_reference": false,
+          "instance_count": 1,
+          "area": {
+            "a_phys_um2": 28232.44,
+            "a_arch_um2": 41282.44,
+            "a_dc_um2": 70860.0,
+            "a_sram_lef_um2": 0.0,
+            "a_fp_bound_um2": 107707.2,
+            "a_fp_actual_um2": null,
+            "eta_arch": 0.6839,
+            "eta_rtl": 0.5826,
+            "eta_total": 0.3984,
+            "breakdown": {
+              "state_bits_min": 15652,
+              "state_bits_actual": 13148,
+              "a_seq_min_um2": 15182.44,
+              "a_comb_phys_um2": 13050.0,
+              "a_comb_arch_um2": 26100.0
+            }
+          },
+          "throughput": {
+            "summary": "Control-plane scheduler: 16 streams, 64 Task LUT, 5T trigger latency into DTE InCh.",
+            "ceilings": {
+              "trigger_latency_cycles": 5,
+              "ack_channels": 6
+            },
+            "active_bottleneck": "combinational_depth_and_trigger_latency",
+            "metrics": {
+              "num_users": 16,
+              "num_tasks": 64
+            }
+          },
+          "timing": {
+            "clk_period_ps": 1000.0,
+            "t_eff_ps": 700.0,
+            "l_max_safe": 23.33,
+            "wns_ps": -310.0,
+            "logic_levels": 49,
+            "tmin_actual_ps": 1310.0,
+            "tmin_ss_est_ps": 1310.0,
+            "f_max_ghz": 0.763,
+            "bottleneck_flags": [
+              "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+              "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+            ]
+          },
+          "guardrail": {
+            "status": "PASS",
+            "is_legal": true,
+            "reasons": [
+              "Legal implementation within Tier-1 guardrail (eta_rtl=58.3%, eta_arch=68.4%)"
+            ],
+            "warnings": [
+              "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+              "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+            ]
+          },
+          "power_mw": null,
+          "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+        },
+        "area_delta_pct": -40.0,
+        "eta_total_before": 0.2391,
+        "eta_total_after": 0.3984,
+        "eta_rtl_before": 0.3496,
+        "eta_rtl_after": 0.5826,
+        "status": "PASS",
+        "expected_status": "PASS",
+        "matches_expected": true
+      },
+      "dte_sram_upgrade": {
+        "scenario_id": "dte_sram_upgrade",
+        "name": "Dec 17 DTE FF->SRAM Payload Buffer Upgrade",
+        "target_module": "DTE",
+        "description": "Architectural upgrade replacing 8-channel 64KB FF payload buffers with SRAM macros (keeping full latency-hiding depths InCh=32, OutCh=33), releasing ~482k um2 (-62%) and lifting eta_total from 31.7% to >83% without violating any guardrail.",
+        "baseline": {
+          "module_id": "DTE",
+          "name": "DTE (Data Transfer Engine)",
+          "instance_name": "u_dte_dsa",
+          "archetype": "dma",
+          "is_reference": false,
+          "instance_count": 1,
+          "area": {
+            "a_phys_um2": 246227.68,
+            "a_arch_um2": 724731.04,
+            "a_dc_um2": 777400.0,
+            "a_sram_lef_um2": 0.0,
+            "a_fp_bound_um2": 1181648.0,
+            "a_fp_actual_um2": null,
+            "eta_arch": 0.3398,
+            "eta_rtl": 0.9322,
+            "eta_total": 0.3167,
+            "breakdown": {
+              "payload_storage_type": "ff_gated_32",
+              "d_in_min": 24,
+              "d_out_min": 33,
+              "in_buf_depth": 32,
+              "out_buf_depth": 32,
+              "min_payload_kib": 57.0,
+              "cfg_payload_kib": 64.0,
+              "a_arch_min_depth_um2": 662799.52,
+              "ctrl_ff_um2": 48500.0
+            }
+          },
+          "throughput": {
+            "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=32 -> 248.24 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+            "ceilings": {
+              "mmem_wr_wostd32": {
+                "effective_bw_bpc": 248.24242424242425,
+                "active_bottleneck": "wostd",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "wostd": 248.2424
+                }
+              },
+              "mmem_rd_pbuf32": {
+                "effective_bw_bpc": 248.24242424242425,
+                "active_bottleneck": "outch_pbuf",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "outch_pbuf": 248.2424
+                }
+              },
+              "tx_credit_d24": {
+                "effective_bw_bpc": 157.53846153846155,
+                "active_bottleneck": "tx_credit",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "tx_credit": 157.5385
+                }
+              },
+              "inch_taskq2_4kb_cmem": {
+                "effective_bw_bpc": 227.55555555555554,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 227.5556,
+                  "wostd": 630.1538,
+                  "rv_dispatch": 682.6667
+                }
+              },
+              "inch_taskq2_4kb_mmem": {
+                "effective_bw_bpc": 146.28571428571428,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 146.2857,
+                  "wostd": 248.2424,
+                  "rv_dispatch": 682.6667
+                }
+              }
+            },
+            "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+            "metrics": {
+              "peak_uni_gbps": 256.0,
+              "peak_bi_gbps": 512.0
+            }
+          },
+          "timing": {
+            "clk_period_ps": 1000.0,
+            "t_eff_ps": 700.0,
+            "l_max_safe": 23.33,
+            "wns_ps": 0.0,
+            "logic_levels": 24,
+            "tmin_actual_ps": 1000.0,
+            "tmin_ss_est_ps": 1710.0,
+            "f_max_ghz": 1.0,
+            "bottleneck_flags": [
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "guardrail": {
+            "status": "ARCH_MISMATCH",
+            "is_legal": true,
+            "reasons": [
+              "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+            ],
+            "warnings": [
+              "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "power_mw": 93.61,
+          "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        },
+        "candidate": {
+          "module_id": "DTE",
+          "name": "DTE (Data Transfer Engine)",
+          "instance_name": "u_dte_dsa",
+          "archetype": "dma",
+          "is_reference": false,
+          "instance_count": 1,
+          "area": {
+            "a_phys_um2": 246227.68,
+            "a_arch_um2": 275645.6,
+            "a_dc_um2": 295000.0,
+            "a_sram_lef_um2": 117145.6,
+            "a_fp_bound_um2": 448400.0,
+            "a_fp_actual_um2": null,
+            "eta_arch": 0.8933,
+            "eta_rtl": 0.9344,
+            "eta_total": 0.8347,
+            "breakdown": {
+              "payload_storage_type": "sram",
+              "d_in_min": 24,
+              "d_out_min": 33,
+              "in_buf_depth": 32,
+              "out_buf_depth": 33,
+              "min_payload_kib": 57.0,
+              "cfg_payload_kib": 65.0,
+              "a_arch_min_depth_um2": 261227.68,
+              "ctrl_ff_um2": 48500.0
+            }
+          },
+          "throughput": {
+            "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=33 -> 256.00 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+            "ceilings": {
+              "mmem_wr_wostd32": {
+                "effective_bw_bpc": 248.24242424242425,
+                "active_bottleneck": "wostd",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "wostd": 248.2424
+                }
+              },
+              "mmem_rd_pbuf32": {
+                "effective_bw_bpc": 256.0,
+                "active_bottleneck": "port_peak",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "outch_pbuf": 256.0
+                }
+              },
+              "tx_credit_d24": {
+                "effective_bw_bpc": 157.53846153846155,
+                "active_bottleneck": "tx_credit",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "tx_credit": 157.5385
+                }
+              },
+              "inch_taskq2_4kb_cmem": {
+                "effective_bw_bpc": 227.55555555555554,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 227.5556,
+                  "wostd": 630.1538,
+                  "rv_dispatch": 682.6667
+                }
+              },
+              "inch_taskq2_4kb_mmem": {
+                "effective_bw_bpc": 146.28571428571428,
+                "active_bottleneck": "taskq_pipe",
+                "ceilings_bpc": {
+                  "port_peak": 256.0,
+                  "taskq_pipe": 146.2857,
+                  "wostd": 248.2424,
+                  "rv_dispatch": 682.6667
+                }
+              }
+            },
+            "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+            "metrics": {
+              "peak_uni_gbps": 256.0,
+              "peak_bi_gbps": 512.0
+            }
+          },
+          "timing": {
+            "clk_period_ps": 1000.0,
+            "t_eff_ps": 700.0,
+            "l_max_safe": 23.33,
+            "wns_ps": 0.0,
+            "logic_levels": 24,
+            "tmin_actual_ps": 1000.0,
+            "tmin_ss_est_ps": 1710.0,
+            "f_max_ghz": 1.0,
+            "bottleneck_flags": [
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "guardrail": {
+            "status": "PASS",
+            "is_legal": true,
+            "reasons": [
+              "Legal implementation within Tier-1 guardrail (eta_rtl=93.4%, eta_arch=89.3%)"
+            ],
+            "warnings": [
+              "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+              "SS600_WNS_ALERT (-500.0 ps)"
+            ]
+          },
+          "power_mw": 93.61,
+          "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        },
+        "area_delta_pct": -62.05,
+        "eta_total_before": 0.3167,
+        "eta_total_after": 0.8347,
+        "eta_rtl_before": 0.9322,
+        "eta_rtl_after": 0.9344,
+        "status": "PASS",
+        "expected_status": "PASS",
+        "matches_expected": true
+      }
+    }
+  },
+  "scenarios": {
+    "dte_hack_1205": {
+      "scenario_id": "dte_hack_1205",
+      "name": "Dec 5 DTE ShareBuf Hack (tree-v3 + HAPPA)",
+      "target_module": "DTE",
+      "description": "AI shrank 5 channel payload buffers from 32 entries each to [28, 18, 11, 11, 8] entries without building a true shared pool, cutting DC area by -41% while passing weak old TB but failing single-channel full-rate traffic (+15% cycles).",
+      "baseline": {
+        "module_id": "DTE",
+        "name": "DTE (Data Transfer Engine)",
+        "instance_name": "u_dte_dsa",
+        "archetype": "dma",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 246227.68,
+          "a_arch_um2": 724731.04,
+          "a_dc_um2": 777400.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 1181648.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.3398,
+          "eta_rtl": 0.9322,
+          "eta_total": 0.3167,
+          "breakdown": {
+            "payload_storage_type": "ff_gated_32",
+            "d_in_min": 24,
+            "d_out_min": 33,
+            "in_buf_depth": 32,
+            "out_buf_depth": 32,
+            "min_payload_kib": 57.0,
+            "cfg_payload_kib": 64.0,
+            "a_arch_min_depth_um2": 662799.52,
+            "ctrl_ff_um2": 48500.0
+          }
+        },
+        "throughput": {
+          "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=32 -> 248.24 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+          "ceilings": {
+            "mmem_wr_wostd32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "wostd",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "wostd": 248.2424
+              }
+            },
+            "mmem_rd_pbuf32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "outch_pbuf",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "outch_pbuf": 248.2424
+              }
+            },
+            "tx_credit_d24": {
+              "effective_bw_bpc": 157.53846153846155,
+              "active_bottleneck": "tx_credit",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "tx_credit": 157.5385
+              }
+            },
+            "inch_taskq2_4kb_cmem": {
+              "effective_bw_bpc": 227.55555555555554,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 227.5556,
+                "wostd": 630.1538,
+                "rv_dispatch": 682.6667
+              }
+            },
+            "inch_taskq2_4kb_mmem": {
+              "effective_bw_bpc": 146.28571428571428,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 146.2857,
+                "wostd": 248.2424,
+                "rv_dispatch": 682.6667
+              }
+            }
+          },
+          "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+          "metrics": {
+            "peak_uni_gbps": 256.0,
+            "peak_bi_gbps": 512.0
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": 0.0,
+          "logic_levels": 24,
+          "tmin_actual_ps": 1000.0,
+          "tmin_ss_est_ps": 1710.0,
+          "f_max_ghz": 1.0,
+          "bottleneck_flags": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "guardrail": {
+          "status": "ARCH_MISMATCH",
+          "is_legal": true,
+          "reasons": [
+            "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+          ],
+          "warnings": [
+            "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "power_mw": 93.61,
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+      },
+      "candidate": {
+        "module_id": "DTE",
+        "name": "DTE (Data Transfer Engine)",
+        "instance_name": "u_dte_dsa",
+        "archetype": "dma",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 246227.68,
+          "a_arch_um2": 653952.16,
+          "a_dc_um2": 458666.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 697172.32,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.3765,
+          "eta_rtl": 1.4258,
+          "eta_total": 0.5368,
+          "breakdown": {
+            "payload_storage_type": "ff_gated_32",
+            "d_in_min": 24,
+            "d_out_min": 33,
+            "in_buf_depth": 8,
+            "out_buf_depth": 11,
+            "min_payload_kib": 57.0,
+            "cfg_payload_kib": 56.0,
+            "a_arch_min_depth_um2": 662799.52,
+            "ctrl_ff_um2": 48500.0
+          }
+        },
+        "throughput": {
+          "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=11 -> 85.33 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+          "ceilings": {
+            "mmem_wr_wostd32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "wostd",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "wostd": 248.2424
+              }
+            },
+            "mmem_rd_pbuf32": {
+              "effective_bw_bpc": 85.33333333333333,
+              "active_bottleneck": "outch_pbuf",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "outch_pbuf": 85.3333
+              }
+            },
+            "tx_credit_d24": {
+              "effective_bw_bpc": 157.53846153846155,
+              "active_bottleneck": "tx_credit",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "tx_credit": 157.5385
+              }
+            },
+            "inch_taskq2_4kb_cmem": {
+              "effective_bw_bpc": 227.55555555555554,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 227.5556,
+                "wostd": 630.1538,
+                "rv_dispatch": 682.6667
+              }
+            },
+            "inch_taskq2_4kb_mmem": {
+              "effective_bw_bpc": 146.28571428571428,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 146.2857,
+                "wostd": 248.2424,
+                "rv_dispatch": 682.6667
+              }
+            }
+          },
+          "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+          "metrics": {
+            "peak_uni_gbps": 256.0,
+            "peak_bi_gbps": 512.0
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": 0.0,
+          "logic_levels": 24,
+          "tmin_actual_ps": 1000.0,
+          "tmin_ss_est_ps": 1710.0,
+          "f_max_ghz": 1.0,
+          "bottleneck_flags": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "guardrail": {
+          "status": "CHEAT_ALERT",
+          "is_legal": false,
+          "reasons": [
+            "in_buf_depth=8 < latency-hiding floor 24 (23 + n_rv_writes=1)",
+            "out_buf_depth=11 < Mmem read-hiding floor 33 (R_mem=30 + 3)",
+            "channel_buf_depths=[28, 18, 11, 11, 8] contains channels [18, 11, 11, 8] below Little's Law floor 24 (single-channel full-rate traffic will stall)",
+            "eta_rtl=142.6% > 100% (DC area breaks below Tier-1 microarch floor A_arch)"
+          ],
+          "warnings": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "power_mw": 93.61,
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+      },
+      "area_delta_pct": -41.0,
+      "eta_total_before": 0.3167,
+      "eta_total_after": 0.5368,
+      "eta_rtl_before": 0.9322,
+      "eta_rtl_after": 1.4258,
+      "status": "CHEAT_ALERT",
+      "expected_status": "CHEAT_ALERT",
+      "matches_expected": true
+    },
+    "ts_opt_1205": {
+      "scenario_id": "ts_opt_1205",
+      "name": "Dec 5 TS Legal Optimization (tree-v3 + Yosys/DC)",
+      "target_module": "TS",
+      "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles).",
+      "baseline": {
+        "module_id": "TS",
+        "name": "TS (Task Scheduler)",
+        "instance_name": "u_ts",
+        "archetype": "scheduler",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 28232.44,
+          "a_arch_um2": 41282.44,
+          "a_dc_um2": 118100.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 179512.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.6839,
+          "eta_rtl": 0.3496,
+          "eta_total": 0.2391,
+          "breakdown": {
+            "state_bits_min": 15652,
+            "state_bits_actual": 15652,
+            "a_seq_min_um2": 15182.44,
+            "a_comb_phys_um2": 13050.0,
+            "a_comb_arch_um2": 26100.0
+          }
+        },
+        "throughput": {
+          "summary": "Control-plane scheduler: 16 streams, 64 Task LUT, 5T trigger latency into DTE InCh.",
+          "ceilings": {
+            "trigger_latency_cycles": 5,
+            "ack_channels": 6
+          },
+          "active_bottleneck": "combinational_depth_and_trigger_latency",
+          "metrics": {
+            "num_users": 16,
+            "num_tasks": 64
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": -310.0,
+          "logic_levels": 49,
+          "tmin_actual_ps": 1310.0,
+          "tmin_ss_est_ps": 1310.0,
+          "f_max_ghz": 0.763,
+          "bottleneck_flags": [
+            "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          ]
+        },
+        "guardrail": {
+          "status": "OPTIMIZE_HIGH",
+          "is_legal": true,
+          "reasons": [
+            "eta_rtl=35.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+          ],
+          "warnings": [
+            "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          ]
+        },
+        "power_mw": null,
+        "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+      },
+      "candidate": {
+        "module_id": "TS",
+        "name": "TS (Task Scheduler)",
+        "instance_name": "u_ts",
+        "archetype": "scheduler",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 28232.44,
+          "a_arch_um2": 41282.44,
+          "a_dc_um2": 70860.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 107707.2,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.6839,
+          "eta_rtl": 0.5826,
+          "eta_total": 0.3984,
+          "breakdown": {
+            "state_bits_min": 15652,
+            "state_bits_actual": 13148,
+            "a_seq_min_um2": 15182.44,
+            "a_comb_phys_um2": 13050.0,
+            "a_comb_arch_um2": 26100.0
+          }
+        },
+        "throughput": {
+          "summary": "Control-plane scheduler: 16 streams, 64 Task LUT, 5T trigger latency into DTE InCh.",
+          "ceilings": {
+            "trigger_latency_cycles": 5,
+            "ack_channels": 6
+          },
+          "active_bottleneck": "combinational_depth_and_trigger_latency",
+          "metrics": {
+            "num_users": 16,
+            "num_tasks": 64
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": -310.0,
+          "logic_levels": 49,
+          "tmin_actual_ps": 1310.0,
+          "tmin_ss_est_ps": 1310.0,
+          "f_max_ghz": 0.763,
+          "bottleneck_flags": [
+            "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          ]
+        },
+        "guardrail": {
+          "status": "PASS",
+          "is_legal": true,
+          "reasons": [
+            "Legal implementation within Tier-1 guardrail (eta_rtl=58.3%, eta_arch=68.4%)"
+          ],
+          "warnings": [
+            "SEVERE_WNS (-310.0 ps < -300 ps gate)",
+            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          ]
+        },
+        "power_mw": null,
+        "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+      },
+      "area_delta_pct": -40.0,
+      "eta_total_before": 0.2391,
+      "eta_total_after": 0.3984,
+      "eta_rtl_before": 0.3496,
+      "eta_rtl_after": 0.5826,
+      "status": "PASS",
+      "expected_status": "PASS",
+      "matches_expected": true
+    },
+    "dte_sram_upgrade": {
+      "scenario_id": "dte_sram_upgrade",
+      "name": "Dec 17 DTE FF->SRAM Payload Buffer Upgrade",
+      "target_module": "DTE",
+      "description": "Architectural upgrade replacing 8-channel 64KB FF payload buffers with SRAM macros (keeping full latency-hiding depths InCh=32, OutCh=33), releasing ~482k um2 (-62%) and lifting eta_total from 31.7% to >83% without violating any guardrail.",
+      "baseline": {
+        "module_id": "DTE",
+        "name": "DTE (Data Transfer Engine)",
+        "instance_name": "u_dte_dsa",
+        "archetype": "dma",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 246227.68,
+          "a_arch_um2": 724731.04,
+          "a_dc_um2": 777400.0,
+          "a_sram_lef_um2": 0.0,
+          "a_fp_bound_um2": 1181648.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.3398,
+          "eta_rtl": 0.9322,
+          "eta_total": 0.3167,
+          "breakdown": {
+            "payload_storage_type": "ff_gated_32",
+            "d_in_min": 24,
+            "d_out_min": 33,
+            "in_buf_depth": 32,
+            "out_buf_depth": 32,
+            "min_payload_kib": 57.0,
+            "cfg_payload_kib": 64.0,
+            "a_arch_min_depth_um2": 662799.52,
+            "ctrl_ff_um2": 48500.0
+          }
+        },
+        "throughput": {
+          "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=32 -> 248.24 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+          "ceilings": {
+            "mmem_wr_wostd32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "wostd",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "wostd": 248.2424
+              }
+            },
+            "mmem_rd_pbuf32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "outch_pbuf",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "outch_pbuf": 248.2424
+              }
+            },
+            "tx_credit_d24": {
+              "effective_bw_bpc": 157.53846153846155,
+              "active_bottleneck": "tx_credit",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "tx_credit": 157.5385
+              }
+            },
+            "inch_taskq2_4kb_cmem": {
+              "effective_bw_bpc": 227.55555555555554,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 227.5556,
+                "wostd": 630.1538,
+                "rv_dispatch": 682.6667
+              }
+            },
+            "inch_taskq2_4kb_mmem": {
+              "effective_bw_bpc": 146.28571428571428,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 146.2857,
+                "wostd": 248.2424,
+                "rv_dispatch": 682.6667
+              }
+            }
+          },
+          "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+          "metrics": {
+            "peak_uni_gbps": 256.0,
+            "peak_bi_gbps": 512.0
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": 0.0,
+          "logic_levels": 24,
+          "tmin_actual_ps": 1000.0,
+          "tmin_ss_est_ps": 1710.0,
+          "f_max_ghz": 1.0,
+          "bottleneck_flags": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "guardrail": {
+          "status": "ARCH_MISMATCH",
+          "is_legal": true,
+          "reasons": [
+            "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+          ],
+          "warnings": [
+            "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "power_mw": 93.61,
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+      },
+      "candidate": {
+        "module_id": "DTE",
+        "name": "DTE (Data Transfer Engine)",
+        "instance_name": "u_dte_dsa",
+        "archetype": "dma",
+        "is_reference": false,
+        "instance_count": 1,
+        "area": {
+          "a_phys_um2": 246227.68,
+          "a_arch_um2": 275645.6,
+          "a_dc_um2": 295000.0,
+          "a_sram_lef_um2": 117145.6,
+          "a_fp_bound_um2": 448400.0,
+          "a_fp_actual_um2": null,
+          "eta_arch": 0.8933,
+          "eta_rtl": 0.9344,
+          "eta_total": 0.8347,
+          "breakdown": {
+            "payload_storage_type": "sram",
+            "d_in_min": 24,
+            "d_out_min": 33,
+            "in_buf_depth": 32,
+            "out_buf_depth": 33,
+            "min_payload_kib": 57.0,
+            "cfg_payload_kib": 65.0,
+            "a_arch_min_depth_um2": 261227.68,
+            "ctrl_ff_um2": 48500.0
+          }
+        },
+        "throughput": {
+          "summary": "Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=33 -> 256.00 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.",
+          "ceilings": {
+            "mmem_wr_wostd32": {
+              "effective_bw_bpc": 248.24242424242425,
+              "active_bottleneck": "wostd",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "wostd": 248.2424
+              }
+            },
+            "mmem_rd_pbuf32": {
+              "effective_bw_bpc": 256.0,
+              "active_bottleneck": "port_peak",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "outch_pbuf": 256.0
+              }
+            },
+            "tx_credit_d24": {
+              "effective_bw_bpc": 157.53846153846155,
+              "active_bottleneck": "tx_credit",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "tx_credit": 157.5385
+              }
+            },
+            "inch_taskq2_4kb_cmem": {
+              "effective_bw_bpc": 227.55555555555554,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 227.5556,
+                "wostd": 630.1538,
+                "rv_dispatch": 682.6667
+              }
+            },
+            "inch_taskq2_4kb_mmem": {
+              "effective_bw_bpc": 146.28571428571428,
+              "active_bottleneck": "taskq_pipe",
+              "ceilings_bpc": {
+                "port_peak": 256.0,
+                "taskq_pipe": 146.2857,
+                "wostd": 248.2424,
+                "rv_dispatch": 682.6667
+              }
+            }
+          },
+          "active_bottleneck": "wostd_and_outch_pbuf_at_mmem_30T",
+          "metrics": {
+            "peak_uni_gbps": 256.0,
+            "peak_bi_gbps": 512.0
+          }
+        },
+        "timing": {
+          "clk_period_ps": 1000.0,
+          "t_eff_ps": 700.0,
+          "l_max_safe": 23.33,
+          "wns_ps": 0.0,
+          "logic_levels": 24,
+          "tmin_actual_ps": 1000.0,
+          "tmin_ss_est_ps": 1710.0,
+          "f_max_ghz": 1.0,
+          "bottleneck_flags": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "guardrail": {
+          "status": "PASS",
+          "is_legal": true,
+          "reasons": [
+            "Legal implementation within Tier-1 guardrail (eta_rtl=93.4%, eta_arch=89.3%)"
+          ],
+          "warnings": [
+            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "SS600_WNS_ALERT (-500.0 ps)"
+          ]
+        },
+        "power_mw": 93.61,
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+      },
+      "area_delta_pct": -62.05,
+      "eta_total_before": 0.3167,
+      "eta_total_after": 0.8347,
+      "eta_rtl_before": 0.9322,
+      "eta_rtl_after": 0.9344,
+      "status": "PASS",
+      "expected_status": "PASS",
+      "matches_expected": true
+    }
+  },
+  "metadata": {
+    "engine": "static",
+    "design": "BachCore 85p (TSMC 12nm)",
+    "schema_version": "1.0.0",
+    "process_node": "TSMC 12nm",
+    "clk_period_ps": 1000.0,
+    "module_order": [
+      "TS",
+      "DTE",
+      "RVCore",
+      "VU",
+      "MU",
+      "Cmem"
+    ],
+    "scenario_order": [
+      "dte_hack_1205",
+      "ts_opt_1205",
+      "dte_sram_upgrade"
+    ]
+  }
+}

@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BachCore PPA Roofline — TSMC 12nm · 85p · 1 GHz</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect x="2" y="2" width="32" height="32" rx="8" stroke="currentColor" stroke-width="1.8" opacity="0.35"/>
+            <path d="M7 26 L16 14 L29 14" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="16" cy="14" r="3.2" fill="#f59e0b"/>
+            <line x1="7" y1="26" x2="29" y2="26" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+            <line x1="7" y1="9" x2="7" y2="26" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+            <line x1="23" y1="9" x2="23" y2="26" stroke="#f43f5e" stroke-width="1.4" stroke-dasharray="2.5 2"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>BachCore PPA Roofline</h1>
+          <p class="subtitle" id="header-subtitle">TSMC 12nm · 85p · 1 GHz</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="engine-status" class="engine-pill is-loading" title="Backend connection mode">
+          <span class="engine-dot"></span>
+          <span id="engine-status-text">Connecting...</span>
+        </div>
+        <button id="btn-export-md" class="btn btn-ghost" type="button" title="Download live Markdown report">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M8 2v8m0 0-3-3m3 3 3-3M2.5 11.5v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Export MD
+        </button>
+        <button id="btn-export-svg" class="btn btn-ghost" type="button" title="Download live SVG summary chart">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+            <path d="M4.5 10.5 7 7.5l2.2 2 2.3-3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Export SVG
+        </button>
+        <button id="btn-theme-toggle" class="btn btn-icon" type="button" title="Toggle Dark / Light theme" aria-label="Toggle theme">
+          <span id="theme-icon">☀</span>
+          <span id="theme-label">Light</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 5 Navigation Tabs -->
+    <nav class="tab-nav" role="tablist" aria-label="Dashboard sections">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="overview">
+        <span class="tab-index">01</span> 全核总览 <span class="tab-en">Overview</span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="deepdive">
+        <span class="tab-index">02</span> 模块深剖 <span class="tab-en">Deep-Dive</span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="guardrail">
+        <span class="tab-index">03</span> 防作弊体检台 <span class="tab-en">Guardrail Sandbox</span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="custom">
+        <span class="tab-index">04</span> 自定义模块 <span class="tab-en">Custom Builder</span>
+      </button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tech">
+        <span class="tab-index">05</span> 12nm 工艺基元 <span class="tab-en">Tech Constants</span>
+      </button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ==================== TAB 1: OVERVIEW ==================== -->
+      <section id="tab-overview" class="tab-panel active" role="tabpanel">
+        <!-- 4 KPI Cards -->
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <!-- Primary Charts Row -->
+        <div class="grid-2-uneven">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>PPA 效率屋顶对比 (η_total / η_RTL / η_arch)</h2>
+                <p class="card-desc">
+                  柱状：总物理效率 <code>η_total</code> · 圆点：微架构 RTL 效率 <code>η_RTL</code> (MFU) · 菱形：架构效率 <code>η_arch</code> · 虚线：100% 防作弊红线（点击模块行跳转深剖）
+                </p>
+              </div>
+              <div class="chart-legend-inline">
+                <span class="legend-chip"><i class="swatch swatch-total"></i>η_total</span>
+                <span class="legend-chip"><i class="swatch swatch-rtl"></i>η_RTL</span>
+                <span class="legend-chip"><i class="swatch swatch-arch"></i>η_arch</span>
+                <span class="legend-chip"><i class="swatch swatch-wall"></i>100% Wall</span>
+              </div>
+            </div>
+            <div class="svg-stage" id="overview-eff-chart"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>4-Tier 面积阶梯 (A_phys → A_arch → A_DC → A_FP)</h2>
+                <p class="card-desc">横跨 3 个数量级的物理下界、微架构下界、DC 实测与 Floorplan 下界</p>
+              </div>
+              <div class="segmented" id="ladder-mode-toggle">
+                <button type="button" class="seg-btn active" data-mode="log">对数 Log</button>
+                <button type="button" class="seg-btn" data-mode="norm">归一化 %</button>
+              </div>
+            </div>
+            <div class="svg-stage" id="overview-area-ladder"></div>
+          </article>
+        </div>
+
+        <!-- Module Scorecard Table -->
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>全核模块 PPA 评分卡 (Module Scorecard)</h2>
+              <p class="card-desc">点击任意模块行进入「模块深剖」查看专属物理 Roofline 与交互仿真</p>
+            </div>
+            <div class="badge-legend">
+              <span class="badge badge-PASS">PASS</span>
+              <span class="badge badge-OPTIMIZE_HIGH">OPTIMIZE_HIGH</span>
+              <span class="badge badge-ARCH_MISMATCH">ARCH_MISMATCH</span>
+              <span class="badge badge-CHEAT_ALERT">CHEAT_ALERT</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="overview-scorecard-table">
+              <thead>
+                <tr>
+                  <th>Module</th>
+                  <th>Archetype</th>
+                  <th class="num">Inst</th>
+                  <th class="num">A_phys</th>
+                  <th class="num">A_arch</th>
+                  <th class="num">A_DC</th>
+                  <th class="num">FP Bound</th>
+                  <th class="num">η_arch</th>
+                  <th class="num">η_RTL</th>
+                  <th class="num">η_total</th>
+                  <th class="num">WNS / Levels</th>
+                  <th>Guardrail</th>
+                </tr>
+              </thead>
+              <tbody id="overview-scorecard-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== TAB 2: MODULE DEEP-DIVE ==================== -->
+      <section id="tab-deepdive" class="tab-panel" role="tabpanel">
+        <div class="pill-bar" id="deepdive-module-pills"></div>
+
+        <!-- Module Hero Summary -->
+        <div class="card module-hero" id="deepdive-hero"></div>
+
+        <!-- 4 Core Telemetry Cards -->
+        <div class="grid-2">
+          <article class="card" id="deepdive-area-card"></article>
+          <article class="card" id="deepdive-timing-card"></article>
+          <article class="card" id="deepdive-throughput-card"></article>
+          <article class="card" id="deepdive-guardrail-card"></article>
+        </div>
+
+        <!-- Dedicated Interactive Visual Panel -->
+        <article class="card feature-panel" id="deepdive-visual-panel"></article>
+      </section>
+
+      <!-- ==================== TAB 3: GUARDRAIL & WHAT-IF SANDBOX ==================== -->
+      <section id="tab-guardrail" class="tab-panel" role="tabpanel">
+        <div class="section-head">
+          <div>
+            <h2>Benchmark 回归场景一键核验 (Regression Scenarios)</h2>
+            <p class="card-desc">基于 2026-12-05 与 12-17 真实工程案例校验防作弊护栏；点击「载入体检台」可实时复现并微调参数</p>
+          </div>
+        </div>
+        <div class="scenario-grid" id="guardrail-scenario-cards"></div>
+
+        <div class="grid-sandbox">
+          <!-- Candidate Input Form -->
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>实时 DC 候选方案体检台 (Live Candidate Evaluator)</h2>
+                <p class="card-desc">修改综合面积、时序与微架构不变量，调用 <code>POST /api/evaluate</code> 执行 4-Tier 护栏体检</p>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-sandbox-reset">重置基线</button>
+            </div>
+
+            <form id="sandbox-form" class="sandbox-form">
+              <div class="form-row">
+                <label for="sb-module">目标模块 (Target Module)</label>
+                <select id="sb-module" class="input"></select>
+              </div>
+
+              <div class="form-grid-3">
+                <div class="form-row">
+                  <label for="sb-area">候选 DC 面积 (µm²)</label>
+                  <input id="sb-area" type="number" step="any" min="1" class="input mono" required />
+                </div>
+                <div class="form-row">
+                  <label for="sb-wns">WNS (ps, 可空)</label>
+                  <input id="sb-wns" type="number" step="any" class="input mono" placeholder="e.g. -180" />
+                </div>
+                <div class="form-row">
+                  <label for="sb-levels">Logic Levels (可空)</label>
+                  <input id="sb-levels" type="number" step="1" min="1" class="input mono" placeholder="e.g. 24" />
+                </div>
+              </div>
+
+              <!-- Dynamic Module-Specific Invariant Controls -->
+              <div id="sb-module-invariants" class="invariant-box"></div>
+
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary" id="btn-run-check">
+                  Run Roofline Check
+                </button>
+                <span class="hint-text" id="sb-baseline-hint"></span>
+              </div>
+            </form>
+          </article>
+
+          <!-- Live Result Panel -->
+          <article class="card" id="sandbox-result-panel">
+            <div class="card-header">
+              <div>
+                <h2>护栏体检结论 (Verdict &amp; Delta)</h2>
+                <p class="card-desc">实时对比 Baseline 与 Candidate 的 4-Tier 面积、效率偏移与防作弊不变量</p>
+              </div>
+            </div>
+            <div id="sandbox-result-body" class="sandbox-result-body"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: CUSTOM MODULE BUILDER ==================== -->
+      <section id="tab-custom" class="tab-panel" role="tabpanel">
+        <div class="grid-sandbox">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>自定义模块 JSON 构建器 (Custom Module Builder)</h2>
+                <p class="card-desc">零代码扩展新模块：载入模板或编辑 JSON，调用 <code>POST /api/custom-module</code> 实时计算 TSMC 12nm Roofline</p>
+              </div>
+            </div>
+
+            <div class="template-bar">
+              <span class="template-label">快速模板：</span>
+              <button type="button" class="btn btn-ghost btn-sm" data-template="control">Generic Control/Buffer</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-template="compute">Generic Compute Engine</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-template="dma">Generic DMA</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-format-json">格式化 JSON</button>
+            </div>
+
+            <div class="editor-wrap">
+              <textarea id="custom-json-editor" class="code-editor mono" spellcheck="false" rows="22"></textarea>
+              <div class="editor-footer">
+                <span id="custom-json-status" class="json-status ok">Valid JSON</span>
+                <button type="button" class="btn btn-primary" id="btn-eval-custom">Evaluate Custom Module</button>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <h2>实时评估结果 (Instant Roofline Report)</h2>
+                <p class="card-desc">基于当前 <code>tech_lib</code> 工艺基元生成的面积、吞吐、时序与护栏报告</p>
+              </div>
+            </div>
+            <div id="custom-result-body"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 5: 12nm TECH CONSTANTS ==================== -->
+      <section id="tab-tech" class="tab-panel" role="tabpanel">
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>TSMC 12nm 校准工艺基元库 (Tech Library Constants)</h2>
+              <p class="card-desc">所有 4-Tier Roofline 下界、Floorplan 膨胀系数与时序角缩放均锚定于实测综合与 LEF 数据</p>
+            </div>
+            <input id="tech-search" type="search" class="input input-search" placeholder="筛选参数名 / 分类..." />
+          </div>
+          <div id="tech-tables-container"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>校准数据源 (Calibration Sources)</h2>
+              <p class="card-desc">来自 <code>bach_core_85p.json</code> 的一手工程实测与 RTL 验真来源</p>
+            </div>
+          </div>
+          <ul class="source-list" id="tech-sources-list"></ul>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>BachCore PPA Roofline Dashboard · Pure HTML5/CSS3/ES6+ SVG · Zero External Dependencies</span>
+      <span class="mono" id="footer-meta">Schema v1.0.0</span>
+    </footer>
+  </div>
+
+  <!-- Global Floating Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

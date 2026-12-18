@@ -1,0 +1,2665 @@
+/* ==========================================================================
+   BachCore PPA Roofline Interactive Web Dashboard (Vanilla ES6+ · Zero Deps)
+   Works seamlessly with web_server.py (Live Python Engine) or statically via
+   web/static_bootstrap.json (Static Client Mode with exact JS formula fallback).
+   ========================================================================== */
+
+(() => {
+  "use strict";
+
+  // -------------------------------------------------------------------------
+  // Global State
+  // -------------------------------------------------------------------------
+  const state = {
+    engine: "loading", // "python" | "static"
+    config: null,
+    report: null,
+    scenarios: null,
+    metadata: null,
+    activeTab: "overview",
+    ladderMode: "log", // "log" | "norm"
+    selectedModule: "DTE",
+    muPrecision: "W8A8",
+    rvIoMode: "tight", // "tight" (0.50/0.10) | "relaxed" (0.20/0.05)
+    rvCalc: { packetBytes: 7168, nWrites: 20, setupCycles: 5, wbBypass: false },
+    dteParams: {
+      target: "mmem",
+      n_rv_writes: 1,
+      rv_cycles_per_write: 1.0,
+      taskq_in: 2,
+      wostd: 32,
+      outch_pbuf: 32,
+      tx_credit: 16,
+      credit_return_d: 6,
+      in_buf_depth: 32,
+      packet_bytes: 4096,
+    },
+    dteSweepData: null,
+    sandboxModule: "DTE",
+    sandboxResult: null,
+    customResult: null,
+  };
+
+  // -------------------------------------------------------------------------
+  // Formatting & DOM Utilities
+  // -------------------------------------------------------------------------
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function escHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtArea(um2) {
+    if (um2 == null || Number.isNaN(Number(um2))) return "—";
+    const v = Number(um2);
+    if (Math.abs(v) >= 1e6) return `${(v / 1e6).toFixed(2)} mm²`;
+    if (Math.abs(v) >= 1e3) return `${(v / 1e3).toFixed(1)}k µm²`;
+    return `${v.toFixed(0)} µm²`;
+  }
+
+  function fmtPct(val, digits = 1) {
+    if (val == null || Number.isNaN(Number(val))) return "—";
+    return `${(Number(val) * 100).toFixed(digits)}%`;
+  }
+
+  function fmtSigned(val, unit = "", digits = 1) {
+    if (val == null || Number.isNaN(Number(val))) return "—";
+    const n = Number(val);
+    const sign = n > 0 ? "+" : "";
+    return `${sign}${n.toFixed(digits)}${unit}`;
+  }
+
+  function statusBadge(status) {
+    return `<span class="badge badge-${escHtml(status)}">${escHtml(status)}</span>`;
+  }
+
+  function statusLabelZh(status) {
+    const map = {
+      PASS: "合法通过",
+      OPTIMIZE_HIGH: "高 ROI 优化空间",
+      ARCH_MISMATCH: "架构/存储介质错配",
+      CHEAT_ALERT: "防作弊告警 (违规)",
+    };
+    return map[status] || status;
+  }
+
+  function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  // Tooltip controller
+  const tooltipEl = $("#chart-tooltip");
+  function showTooltip(evt, html) {
+    tooltipEl.innerHTML = html;
+    tooltipEl.hidden = false;
+    positionTooltip(evt);
+  }
+  function positionTooltip(evt) {
+    const pad = 14;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = tooltipEl.getBoundingClientRect();
+    let left = evt.clientX + pad;
+    let top = evt.clientY + pad;
+    if (left + rect.width > vw - 10) left = evt.clientX - rect.width - pad;
+    if (top + rect.height > vh - 10) top = evt.clientY - rect.height - pad;
+    tooltipEl.style.left = `${Math.max(8, left)}px`;
+    tooltipEl.style.top = `${Math.max(8, top)}px`;
+  }
+  function hideTooltip() {
+    tooltipEl.hidden = true;
+  }
+
+  function bindTooltipTargets(container) {
+    $$("[data-tt]", container).forEach((el) => {
+      el.addEventListener("mouseenter", (e) => showTooltip(e, el.getAttribute("data-tt")));
+      el.addEventListener("mousemove", positionTooltip);
+      el.addEventListener("mouseleave", hideTooltip);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Client-Side JS Physics Fallback (Exact parity with ppa_roofline.py)
+  // Used when opened statically without web_server.py
+  // -------------------------------------------------------------------------
+  const SWEEP_PACKETS = [512, 1024, 2048, 4096, 8192, 16384, 32768];
+
+  function jsCalcSramSummary(macros = []) {
+    let area = 0;
+    let bits = 0;
+    for (const m of macros) {
+      if (Array.isArray(m) && m.length >= 4) {
+        area += m[0] * m[3];
+        bits += m[0] * m[1] * m[2];
+      } else {
+        area += Number(m.count) * Number(m.area_um2);
+        bits += Number(m.count) * Number(m.depth) * Number(m.width_data);
+      }
+    }
+    return [area, bits];
+  }
+
+  function jsCalcFpBound(aDc, aSramLef, tech, fillOverride = null) {
+    const rho = Number(fillOverride || tech.sram_lef_fill_max || 0.53);
+    const fpInf = Number(tech.fp_inflation || 1.52);
+    const sramBound = aSramLef > 0 && rho > 0 ? aSramLef / rho : 0;
+    return Math.max(sramBound, fpInf * aDc);
+  }
+
+  function jsEvaluateTiming(actuals, tech) {
+    const clk = Number(tech.clk_period_ps ?? 1000);
+    const su = Number(actuals.su_delay_ps ?? tech.signoff_su_ps ?? 300);
+    const io = Number(actuals.io_delay_ps ?? 0);
+    const gate = Number(tech.ss_gate_delay_ps ?? 30);
+    const ssOverTt = Number(tech.corner_tmin_ss_over_tt ?? 1.71);
+    const tEff = clk - su - io;
+    const lMax = gate > 0 ? tEff / gate : 0;
+    const wns = actuals.wns_ps != null ? Number(actuals.wns_ps) : null;
+    const levels = actuals.logic_levels != null ? Math.round(Number(actuals.logic_levels)) : null;
+    const corner = String(actuals.corner || "ss_cold").toLowerCase();
+    let tminActual = null;
+    let tminSs = null;
+    let fmax = null;
+    const flags = [];
+    if (wns != null) {
+      tminActual = clk - wns;
+      tminSs = corner === "tt" ? tminActual * ssOverTt : tminActual;
+      if (tminActual > 0) fmax = 1000.0 / tminActual;
+      if (wns < -300) flags.push(`SEVERE_WNS (${wns.toFixed(1)} ps < -300 ps gate)`);
+      else if (wns < 0) flags.push(`MINOR_WNS (${wns.toFixed(1)} ps)`);
+    }
+    if (levels != null && levels > lMax) {
+      flags.push(`DEEP_LOGIC_LEVELS (${levels} > safe ${lMax.toFixed(1)})`);
+    }
+    if (io >= 500 && tEff <= 450) {
+      flags.push(`IO_BOUNDARY_CLIFF (IO=${io.toFixed(0)} ps leaves T_eff=${tEff.toFixed(0)} ps)`);
+    }
+    const wnsAlt = actuals.wns_alt || {};
+    if (wnsAlt.ss600_wns_ps != null && Number(wnsAlt.ss600_wns_ps) < -300) {
+      flags.push(`SS600_WNS_ALERT (${Number(wnsAlt.ss600_wns_ps).toFixed(1)} ps)`);
+    }
+    if (corner === "ss_cold_6t" && wns != null && wns < -300) {
+      flags.push("VU_6T_UNCONVERGED (9T convergence adds +35% area)");
+    }
+    return {
+      clk_period_ps: clk,
+      t_eff_ps: +tEff.toFixed(2),
+      l_max_safe: +lMax.toFixed(2),
+      wns_ps: wns,
+      logic_levels: levels,
+      tmin_actual_ps: tminActual != null ? +tminActual.toFixed(2) : null,
+      tmin_ss_est_ps: tminSs != null ? +tminSs.toFixed(2) : null,
+      f_max_ghz: fmax != null ? +fmax.toFixed(3) : null,
+      bottleneck_flags: flags,
+    };
+  }
+
+  function jsClassifyGuardrail(etaArch, etaRtl, cheatReasons, archReasons, warnings) {
+    const cheats = [...cheatReasons];
+    if (etaRtl > 1.0001) {
+      cheats.push(
+        `eta_rtl=${(etaRtl * 100).toFixed(1)}% > 100% (DC area breaks below Tier-1 microarch floor A_arch)`
+      );
+    }
+    if (cheats.length) {
+      return { status: "CHEAT_ALERT", is_legal: false, reasons: cheats, warnings };
+    }
+    if (archReasons.length || (etaArch < 0.5 && etaRtl >= 0.75)) {
+      const reasons = [...archReasons];
+      if (etaArch < 0.5) {
+        reasons.push(
+          `eta_arch=${(etaArch * 100).toFixed(1)}% < 50% while eta_rtl=${(etaRtl * 100).toFixed(1)}% (RTL near microarch limit; architectural/storage-medium upgrade required)`
+        );
+      }
+      return { status: "ARCH_MISMATCH", is_legal: true, reasons, warnings };
+    }
+    if (etaRtl < 0.5) {
+      return {
+        status: "OPTIMIZE_HIGH",
+        is_legal: true,
+        reasons: [
+          `eta_rtl=${(etaRtl * 100).toFixed(1)}% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)`,
+        ],
+        warnings,
+      };
+    }
+    return {
+      status: "PASS",
+      is_legal: true,
+      reasons: [
+        `Legal implementation within Tier-1 guardrail (eta_rtl=${(etaRtl * 100).toFixed(1)}%, eta_arch=${(etaArch * 100).toFixed(1)}%)`,
+      ],
+      warnings,
+    };
+  }
+
+  function jsEvaluateDteBw(opts) {
+    const beat = opts.beat_bytes ?? 256;
+    const n = opts.packet_beats ?? 16;
+    const h = opts.header_beats ?? 0;
+    const ceilings = {};
+    ceilings.port_peak = (beat * n) / (n + h);
+    if (opts.taskq_depth != null && opts.t_occ != null && opts.t_occ > 0) {
+      ceilings.taskq_pipe = (opts.taskq_depth * beat * n) / opts.t_occ;
+    }
+    if (opts.wostd_depth != null && opts.wr_lat != null) {
+      ceilings.wostd = (beat * opts.wostd_depth) / (opts.wr_lat + (opts.wostd_overhead ?? 3));
+    }
+    if (opts.out_pbuf_depth != null && opts.rd_lat != null) {
+      ceilings.outch_pbuf = (beat * opts.out_pbuf_depth) / (opts.rd_lat + (opts.outch_overhead ?? 3));
+    }
+    if (opts.tx_credit != null && opts.credit_rtt != null) {
+      ceilings.tx_credit = (beat * opts.tx_credit) / (opts.credit_rtt + 2);
+    }
+    if (opts.rv_setup_cycles != null && opts.rv_writes != null) {
+      const denom = opts.rv_setup_cycles + (opts.rv_cycles_per_write ?? 1) * opts.rv_writes;
+      if (denom > 0) ceilings.rv_dispatch = (beat * n) / denom;
+    }
+    let active = "port_peak";
+    let eff = Infinity;
+    for (const [k, v] of Object.entries(ceilings)) {
+      if (v < eff) {
+        eff = v;
+        active = k;
+      }
+    }
+    const rounded = {};
+    for (const [k, v] of Object.entries(ceilings)) rounded[k] = +v.toFixed(4);
+    return { effective_bw_bpc: +eff.toFixed(4), active_bottleneck: active, ceilings_bpc: rounded };
+  }
+
+  function jsDteSweep(params) {
+    const spec = state.config.modules.DTE.spec;
+    const target = String(params.target || "mmem").toLowerCase();
+    const wrLat = target === "cmem" ? Number(spec.cmem_wr_lat ?? 10) : Number(spec.mmem_wr_lat ?? 30);
+    const rdLat = target === "cmem" ? Number(spec.cmem_rd_lat ?? 13) : Number(spec.mmem_rd_lat ?? 30);
+    const beat = Number(spec.beat_bytes ?? 256);
+    const nRv = Number(params.n_rv_writes ?? 1);
+    const rvSetup = Number(params.rv_setup_cycles ?? spec.rv_setup_cycles ?? 5);
+    const rvCpw = Number(params.rv_cycles_per_write ?? 1.0);
+    const taskqIn = Number(params.taskq_in ?? 2);
+    const wostd = Number(params.wostd ?? 32);
+    const outchPbuf = Number(params.outch_pbuf ?? 32);
+    const txCredit = Number(params.tx_credit ?? 16);
+    const creditD = Number(params.credit_return_d ?? 6);
+    const inBuf = Number(params.in_buf_depth ?? 32);
+    const pktSel = Number(params.packet_bytes ?? 4096);
+
+    const dInMin = Number(spec.inch_base_lat ?? 23) + nRv;
+    const dOutMin = rdLat + Number(spec.outch_pbuf_overhead ?? 3);
+    const inCheat = inBuf < dInMin;
+    const outCheat = outchPbuf < (target === "mmem" ? 32 : dOutMin);
+    const outWarn = !outCheat && outchPbuf < dOutMin;
+    const cheatReasons = [];
+    if (inCheat) {
+      cheatReasons.push(`in_buf_depth=${inBuf} < Little's Law floor d_in_min=${dInMin} (23 + ${nRv} RV writes)`);
+    }
+    if (outCheat) {
+      const fl = target === "mmem" ? 32 : dOutMin;
+      cheatReasons.push(`outch_pbuf=${outchPbuf} < read-hiding floor ${fl} (R_mem=${rdLat} + 3)`);
+    }
+
+    const evalPt = (pktBytes) => {
+      const beats = pktBytes / beat;
+      const tOcc = beats + wrLat + Number(spec.inch_tocc_overhead ?? 10);
+      const bw = jsEvaluateDteBw({
+        beat_bytes: beat,
+        packet_beats: beats,
+        header_beats: 0,
+        taskq_depth: taskqIn,
+        t_occ: tOcc,
+        wostd_depth: wostd,
+        wr_lat: wrLat,
+        wostd_overhead: 3,
+        out_pbuf_depth: outchPbuf,
+        rd_lat: rdLat,
+        outch_overhead: 3,
+        tx_credit: txCredit,
+        credit_rtt: creditD,
+        rv_setup_cycles: rvSetup,
+        rv_writes: nRv,
+        rv_cycles_per_write: rvCpw,
+      });
+      const totalCyc = rvSetup + rvCpw * nRv;
+      return {
+        packet_bytes: pktBytes,
+        packet_beats: +beats.toFixed(4),
+        t_occ: +tOcc.toFixed(4),
+        effective_bw_bpc: bw.effective_bw_bpc,
+        active_bottleneck: bw.active_bottleneck,
+        ceilings_bpc: bw.ceilings_bpc,
+        rv_dispatch: {
+          total_cycles: +totalCyc.toFixed(3),
+          dispatch_bw_bpc: +(pktBytes / totalCyc).toFixed(3),
+        },
+      };
+    };
+
+    return {
+      params: { ...params, wr_lat: wrLat, rd_lat: rdLat },
+      d_in_min: dInMin,
+      d_out_min: dOutMin,
+      cheat_alert: inCheat || outCheat,
+      in_buf_violation: inCheat,
+      out_buf_violation: outCheat,
+      out_buf_warning: outWarn,
+      cheat_reasons: cheatReasons,
+      points: SWEEP_PACKETS.map(evalPt),
+      selected_point: evalPt(pktSel),
+    };
+  }
+
+  function jsEvaluateModule(moduleId, cfg, tech) {
+    const archetype = String(cfg.archetype || "generic").toLowerCase();
+    const spec = cfg.spec || {};
+    const actuals = cfg.actuals || {};
+    const guard = cfg.guardrails || {};
+    const aDc = Number(actuals.dc_area_um2);
+    const timing = jsEvaluateTiming(actuals, tech);
+    let aPhys = 0;
+    let aArch = 0;
+    let aSramLef = 0;
+    let aFpBound = 0;
+    let breakdown = {};
+    let throughput = { summary: "Generic module.", ceilings: {}, active_bottleneck: null, metrics: {} };
+    const cheatReasons = [];
+    const archReasons = [];
+    const warnings = [...timing.bottleneck_flags];
+
+    if (archetype === "scheduler") {
+      const sb = spec.state_breakdown_bits || {};
+      const baseBits = Object.values(sb).reduce((s, v) => s + Number(v), 0);
+      const actBits = Number(spec.state_ff_bits ?? baseBits);
+      const aSeq = baseBits * Number(tech.a_ff_gated);
+      const aCombPhys = Number(spec.comb_cells_phys) * Number(tech.a_comb);
+      const aCombArch = Number(spec.comb_cells_arch) * Number(tech.a_comb);
+      aPhys = aSeq + aCombPhys;
+      aArch = aSeq + aCombArch;
+      [aSramLef] = jsCalcSramSummary(spec.sram_macros || []);
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      breakdown = { state_bits_min: baseBits, state_bits_actual: actBits, a_seq_min_um2: +aSeq.toFixed(2), a_comb_phys_um2: +aCombPhys.toFixed(2), a_comb_arch_um2: +aCombArch.toFixed(2) };
+      if (actBits < Number(guard.min_state_ff_bits ?? 12000)) {
+        cheatReasons.push(`state_ff_bits=${actBits} < min_state_ff_bits=${guard.min_state_ff_bits ?? 12000}`);
+      }
+      throughput = {
+        summary: `Control-plane scheduler: ${spec.num_users} streams, ${spec.num_tasks} Task LUT, ${spec.trigger_latency_cycles ?? 5}T trigger latency.`,
+        ceilings: { trigger_latency_cycles: spec.trigger_latency_cycles ?? 5 },
+        active_bottleneck: "combinational_depth_and_trigger_latency",
+        metrics: { num_users: spec.num_users, num_tasks: spec.num_tasks },
+      };
+    } else if (archetype === "dma") {
+      const nIn = Number(spec.num_inch);
+      const nOut = Number(spec.num_outch);
+      const beatBits = Number(spec.beat_bytes) * 8;
+      const dInMin = Number(spec.inch_base_lat ?? 23) + Number(spec.n_rv_writes_min ?? 1);
+      const dOutMin = Number(spec.mmem_rd_lat ?? 30) + Number(spec.outch_pbuf_overhead ?? 3);
+      const inD = Number(spec.in_buf_depth ?? 32);
+      const outD = Number(spec.out_buf_depth ?? 32);
+      const st = String(spec.payload_storage_type || "ff_gated_32").toLowerCase();
+      const minBits = (nIn * dInMin + nOut * dOutMin) * beatBits;
+      const archIn = Math.max(inD, dInMin);
+      const archOut = Math.max(outD, guard.allow_outch_32_current !== false ? 32 : dOutMin);
+      const cfgBits = (nIn * archIn + nOut * archOut) * beatBits;
+      const dens = st === "ff_ungated_32" ? Number(tech.a_fifo32_ungated) : st === "sram" ? Number(tech.a_sram_dte_pbuf ?? 0.22) : Number(tech.a_fifo32_gated);
+      const ctrlUm2 = Number(spec.ctrl_ff_bits) * Number(tech.a_ff_gated);
+      aPhys = minBits * Number(tech.a_sram_dte_pbuf ?? 0.22) + ctrlUm2 + Number(spec.xbar_ctrl_phys_um2);
+      aArch = cfgBits * dens + ctrlUm2 + Number(spec.xbar_ctrl_arch_um2);
+      [aSramLef] = jsCalcSramSummary(spec.sram_macros || []);
+      if (st === "sram" && aSramLef === 0) aSramLef = cfgBits * Number(tech.a_sram_dte_pbuf ?? 0.22);
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      breakdown = {
+        payload_storage_type: st,
+        d_in_min: dInMin,
+        d_out_min: dOutMin,
+        in_buf_depth: inD,
+        out_buf_depth: outD,
+        min_payload_kib: +(minBits / 8192).toFixed(2),
+        cfg_payload_kib: +(cfgBits / 8192).toFixed(2),
+      };
+      if (guard.require_inch_latency_hiding !== false && inD < dInMin) {
+        cheatReasons.push(`in_buf_depth=${inD} < latency-hiding floor ${dInMin}`);
+      }
+      if (guard.require_outch_latency_hiding !== false) {
+        if (outD < 32) cheatReasons.push(`out_buf_depth=${outD} < Mmem read-hiding floor ${dOutMin}`);
+        else if (outD < dOutMin) warnings.push(`out_buf_depth=${outD} is 1 entry below ideal ${dOutMin}`);
+      }
+      if (Array.isArray(spec.channel_buf_depths)) {
+        const viol = spec.channel_buf_depths.filter((d) => d < dInMin);
+        if (viol.length) cheatReasons.push(`channel_buf_depths contains ${JSON.stringify(viol)} < ${dInMin}`);
+      }
+      throughput = { summary: "Peak 256 B/T uni (512 B/T bi) 6-ceiling DMA engine.", ceilings: {}, active_bottleneck: "wostd_and_outch_pbuf_at_mmem_30T", metrics: { peak_uni_gbps: 256, peak_bi_gbps: 512 } };
+    } else if (archetype === "scalar_core") {
+      let sBits = 0;
+      [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
+      aPhys = sBits * Number(tech.a_sram_tcm_merged ?? 0.18) + Number(spec.logic_phys_um2);
+      aArch = aSramLef + Number(spec.logic_arch_um2);
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      breakdown = { sram_bytes: sBits / 8, sram_share_of_dc: +(aSramLef / aDc).toFixed(4) };
+      if (sBits / 8 < Number(guard.min_sram_bytes ?? 12288)) cheatReasons.push("TCM SRAM below floor");
+      throughput = { summary: "Single-thread DSAW dispatch scalar control core.", ceilings: {}, active_bottleneck: "rv_dispatch_no_wb_bypass", metrics: { wb_bypass: !!spec.wb_bypass } };
+    } else if (archetype === "vector_dsa") {
+      let sBits = 0;
+      [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
+      const lanes = Number(spec.lanes_fp32);
+      const dpPhys = lanes * (Number(spec.valu_pipes) * Number(spec.valu_phys_um2_per_lane) + Number(spec.vsfu_pipes) * Number(spec.vsfu_phys_um2_per_lane)) + Number(spec.ctrl_fmt_phys_um2);
+      const dpArch = lanes * (Number(spec.valu_pipes) * Number(spec.valu_arch_um2_per_lane) + Number(spec.vsfu_pipes) * Number(spec.vsfu_arch_um2_per_lane)) + Number(spec.ctrl_fmt_arch_um2);
+      aPhys = sBits * Number(tech.a_sram_med) + dpPhys;
+      aArch = aSramLef + dpArch;
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      breakdown = { a_sram_lef_um2: +aSramLef.toFixed(2), datapath_ctrl_arch_um2: +dpArch.toFixed(2) };
+      throughput = { summary: "Peak 32 GOPS FP32 / 64 GOPS BF16 vs 128 GB/s Cmem.", ceilings: {}, active_bottleneck: "cmem_128gbps_below_ai_ridge", metrics: { ai_ridge_fp32_ops_per_byte: 0.25, ai_ridge_bf16_ops_per_byte: 0.5 } };
+    } else if (archetype === "matrix_dsa") {
+      let sBits = 0;
+      [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
+      const aSramPhys = sBits * Number(tech.a_sram_phys_floor);
+      const aLogPhys = Number(spec.logic_phys_um2);
+      const aLogArch = Number(spec.logic_arch_um2);
+      let aLogDc = Number(actuals.logic_dc_area_um2 ?? Math.max(aDc - aSramLef, 1));
+      if (Math.abs(aSramLef + aLogDc - aDc) > 100) aLogDc = Math.max(aDc - aSramLef, 1);
+      aPhys = aSramPhys + aLogPhys;
+      aArch = aSramLef + aLogArch;
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech, spec.lane4x_sram_fill_max ?? tech.sram_lef_fill_max);
+      const etaLogRtl = aLogArch / aLogDc;
+      const etaLogTot = aLogPhys / aLogDc;
+      if (etaLogRtl > 1.0001) cheatReasons.push(`MU logic-only eta_logic_rtl=${(etaLogRtl * 100).toFixed(1)}% > 100%`);
+      if (etaLogTot < 0.5) warnings.push(`Non-SRAM logic efficiency low (${(etaLogTot * 100).toFixed(1)}%)`);
+      breakdown = { a_logic_phys_um2: aLogPhys, a_logic_arch_um2: aLogArch, a_logic_dc_um2: aLogDc, eta_logic_rtl: +etaLogRtl.toFixed(4), eta_logic_total: +etaLogTot.toFixed(4) };
+      throughput = { summary: "Batch=1 GEMV exact Ridge Point @ 8 TB/s Mmem.", ceilings: {}, active_bottleneck: "mmem_8tbs_exact_ridge", metrics: {} };
+    } else if (archetype === "memory_subsys") {
+      let sBits = 0;
+      [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
+      let ffP = 0;
+      let ffA = 0;
+      let maxRatio = 1;
+      for (const arr of spec.ff_arrays || []) {
+        const bits = Number(arr.count) * Number(arr.depth) * Number(arr.width_data);
+        const p = bits * Number(arr.phys_sram_density ?? 0.22);
+        const a = bits * Number(arr.arch_ff_density ?? 3.26);
+        const act = bits * Number(arr.actual_ff_density ?? 4.02);
+        ffP += p;
+        ffA += a;
+        if (p > 0) maxRatio = Math.max(maxRatio, act / p);
+      }
+      aPhys = sBits * Number(tech.a_sram_med) + ffP + Number(spec.ctrl_xbar_phys_um2 ?? 0);
+      aArch = aSramLef + ffA + Number(spec.ctrl_xbar_arch_um2 ?? 0);
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      if (maxRatio >= Number(guard.max_ff_over_sram_ratio ?? 5)) {
+        archReasons.push(`FF array exceeds SRAM floor by ${maxRatio.toFixed(1)}x`);
+      }
+      breakdown = { scale_ff_over_sram_ratio: +maxRatio.toFixed(2) };
+      throughput = { summary: `Memory subsystem ref (${maxRatio.toFixed(1)}x FF/SRAM mismatch).`, ceilings: {}, active_bottleneck: "ff_scale_array_medium_mismatch", metrics: {} };
+    } else {
+      let sBits = 0;
+      [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
+      const sPhys = sBits * Number(spec.sram_phys_density ?? tech.a_sram_med ?? 0.15);
+      const ffBits = Number(spec.ff_bits ?? 0);
+      const combP = Number(spec.comb_cells_phys ?? 0) * Number(tech.a_comb ?? 0.29);
+      const combA = Number(spec.comb_cells_arch ?? spec.comb_cells_phys ?? 0) * Number(tech.a_comb ?? 0.29);
+      const dpP = Number(spec.datapath_phys_um2 ?? 0);
+      const dpA = Number(spec.datapath_arch_um2 ?? dpP);
+      aPhys = sPhys + ffBits * Number(spec.ff_density_phys ?? tech.a_ff_compact ?? 0.85) + combP + dpP;
+      aArch = aSramLef + ffBits * Number(spec.ff_density_arch ?? tech.a_ff_gated ?? 0.97) + combA + dpA;
+      aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      if (guard.min_ff_bits != null && ffBits < Number(guard.min_ff_bits)) {
+        cheatReasons.push(`ff_bits=${ffBits} < min_ff_bits=${guard.min_ff_bits}`);
+      }
+      if (guard.min_sram_bytes != null && sBits / 8 < Number(guard.min_sram_bytes)) {
+        cheatReasons.push(`sram_bytes=${sBits / 8} < min_sram_bytes=${guard.min_sram_bytes}`);
+      }
+      breakdown = { sram_bits: sBits, ff_bits: ffBits, a_sram_phys_um2: +sPhys.toFixed(2), a_sram_lef_um2: +aSramLef.toFixed(2), datapath_phys_um2: dpP, datapath_arch_um2: dpA };
+      if (spec.peak_ops_per_cycle != null && spec.mem_bw_bytes_per_cycle > 0) {
+        const ridge = Number(spec.peak_ops_per_cycle) / Number(spec.mem_bw_bytes_per_cycle);
+        throughput = {
+          summary: `Peak ${spec.peak_ops_per_cycle} Ops/T vs ${spec.mem_bw_bytes_per_cycle} B/T BW -> AI_ridge = ${ridge.toFixed(3)} Ops/Byte.`,
+          ceilings: { peak_ops_per_cycle: Number(spec.peak_ops_per_cycle), mem_bw_bytes_per_cycle: Number(spec.mem_bw_bytes_per_cycle) },
+          active_bottleneck: "generic_ridge",
+          metrics: { ai_ridge_ops_per_byte: +ridge.toFixed(4) },
+        };
+      }
+    }
+
+    const etaArch = aArch > 0 ? aPhys / aArch : 1;
+    const etaRtl = aDc > 0 ? aArch / aDc : 0;
+    const etaTotal = aDc > 0 ? aPhys / aDc : 0;
+    const guardrail = jsClassifyGuardrail(etaArch, etaRtl, cheatReasons, archReasons, warnings);
+    return {
+      module_id: moduleId,
+      name: cfg.name || moduleId,
+      instance_name: cfg.instance_name || `u_${moduleId.toLowerCase()}`,
+      archetype,
+      is_reference: !!cfg.is_reference,
+      instance_count: Number(cfg.instance_count ?? 1),
+      area: {
+        a_phys_um2: +aPhys.toFixed(2),
+        a_arch_um2: +aArch.toFixed(2),
+        a_dc_um2: +aDc.toFixed(2),
+        a_sram_lef_um2: +aSramLef.toFixed(2),
+        a_fp_bound_um2: +aFpBound.toFixed(2),
+        a_fp_actual_um2: actuals.fp_area_um2 ?? null,
+        eta_arch: +etaArch.toFixed(4),
+        eta_rtl: +etaRtl.toFixed(4),
+        eta_total: +etaTotal.toFixed(4),
+        breakdown,
+      },
+      throughput,
+      timing,
+      guardrail,
+      power_mw: actuals.power_mw ?? null,
+      notes: actuals.notes || "",
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // API Layer (Live Python Engine with Static Fallback)
+  // -------------------------------------------------------------------------
+  async function loadBootstrap() {
+    try {
+      const res = await fetch("/api/bootstrap", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.engine = "python";
+      state.config = data.config;
+      state.report = data.report;
+      state.scenarios = data.scenarios;
+      state.metadata = data.metadata;
+      setEngineStatus("python");
+      return;
+    } catch (_err) {
+      // Fall back to static_bootstrap.json
+    }
+    const res = await fetch("./static_bootstrap.json", { cache: "no-store" });
+    if (!res.ok) throw new Error("Failed to load both /api/bootstrap and ./static_bootstrap.json");
+    const data = await res.json();
+    state.engine = "static";
+    state.config = data.config;
+    state.report = data.report;
+    state.scenarios = data.scenarios;
+    state.metadata = data.metadata;
+    setEngineStatus("static");
+  }
+
+  function setEngineStatus(mode) {
+    const pill = $("#engine-status");
+    const txt = $("#engine-status-text");
+    pill.classList.remove("is-loading", "is-live", "is-static");
+    if (mode === "python") {
+      pill.classList.add("is-live");
+      txt.textContent = "Live Python Engine";
+    } else {
+      pill.classList.add("is-static");
+      txt.textContent = "Static Client Mode";
+    }
+  }
+
+  async function apiEvaluateCandidate(payload) {
+    if (state.engine === "python") {
+      const res = await fetch("/api/evaluate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+    // Static fallback
+    const modId = payload.module;
+    const baseCfg = deepClone(state.config.modules[modId]);
+    const candCfg = deepClone(baseCfg);
+    if (payload.spec_overrides) {
+      for (const [k, v] of Object.entries(payload.spec_overrides)) {
+        const cleanK = k.replace(/^spec\./, "");
+        const mapped = cleanK === "pbuf_storage" ? "payload_storage_type" : cleanK;
+        candCfg.spec[mapped] = v;
+      }
+    }
+    if (payload.area_um2 != null) candCfg.actuals.dc_area_um2 = Number(payload.area_um2);
+    if (payload.wns_ps != null) candCfg.actuals.wns_ps = Number(payload.wns_ps);
+    if (payload.logic_levels != null) candCfg.actuals.logic_levels = Number(payload.logic_levels);
+    const baseline = jsEvaluateModule(modId, baseCfg, state.config.tech_lib);
+    const candidate = jsEvaluateModule(modId, candCfg, state.config.tech_lib);
+    const areaDelta = candidate.area.a_dc_um2 - baseline.area.a_dc_um2;
+    return {
+      module: modId,
+      baseline,
+      candidate,
+      delta: {
+        area_um2: +areaDelta.toFixed(2),
+        area_pct: +((areaDelta / baseline.area.a_dc_um2) * 100).toFixed(2),
+        a_phys_um2: +(candidate.area.a_phys_um2 - baseline.area.a_phys_um2).toFixed(2),
+        a_arch_um2: +(candidate.area.a_arch_um2 - baseline.area.a_arch_um2).toFixed(2),
+        a_fp_bound_um2: +(candidate.area.a_fp_bound_um2 - baseline.area.a_fp_bound_um2).toFixed(2),
+        eta_arch: +(candidate.area.eta_arch - baseline.area.eta_arch).toFixed(4),
+        eta_rtl: +(candidate.area.eta_rtl - baseline.area.eta_rtl).toFixed(4),
+        eta_total: +(candidate.area.eta_total - baseline.area.eta_total).toFixed(4),
+        wns_ps: candidate.timing.wns_ps != null && baseline.timing.wns_ps != null ? +(candidate.timing.wns_ps - baseline.timing.wns_ps).toFixed(2) : null,
+        logic_levels: candidate.timing.logic_levels != null && baseline.timing.logic_levels != null ? candidate.timing.logic_levels - baseline.timing.logic_levels : null,
+        status_before: baseline.guardrail.status,
+        status_after: candidate.guardrail.status,
+        status_changed: baseline.guardrail.status !== candidate.guardrail.status,
+      },
+    };
+  }
+
+  async function apiDteSweep(params) {
+    if (state.engine === "python") {
+      const res = await fetch("/api/dte-sweep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+    return jsDteSweep(params);
+  }
+
+  async function apiCustomModule(moduleSpec) {
+    if (state.engine === "python") {
+      const res = await fetch("/api/custom-module", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ module_spec: moduleSpec }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+    const id = moduleSpec.module_id || moduleSpec.name || "CustomMod";
+    return { module_id: id, evaluation: jsEvaluateModule(id, moduleSpec, state.config.tech_lib) };
+  }
+
+  // -------------------------------------------------------------------------
+  // Export Handlers (Live endpoints + Static client download fallback)
+  // -------------------------------------------------------------------------
+  function downloadBlob(content, filename, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportMarkdown() {
+    if (state.engine === "python") {
+      window.open("/api/export/md", "_blank");
+      return;
+    }
+    const mods = getOrderedModules();
+    const lines = [
+      `# ${state.config.design} — PPA Roofline Summary (Static Export)`,
+      "",
+      "| Module | Archetype | A_phys | A_arch | A_DC | FP Bound | eta_arch | eta_RTL | eta_total | Guardrail |",
+      "|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
+      ...mods.map(
+        (m) =>
+          `| ${m.module_id} | \`${m.archetype}\` | ${fmtArea(m.area.a_phys_um2)} | ${fmtArea(m.area.a_arch_um2)} | ${fmtArea(m.area.a_dc_um2)} | ${fmtArea(m.area.a_fp_bound_um2)} | ${fmtPct(m.area.eta_arch)} | ${fmtPct(m.area.eta_rtl)} | ${fmtPct(m.area.eta_total)} | \`${m.guardrail.status}\` |`
+      ),
+    ];
+    downloadBlob(lines.join("\n") + "\n", "bach_core_roofline_report.md", "text/markdown;charset=utf-8");
+  }
+
+  function exportSvg() {
+    if (state.engine === "python") {
+      window.open("/api/export/svg", "_blank");
+      return;
+    }
+    const svgEl = $("#overview-eff-chart svg");
+    if (svgEl) {
+      downloadBlob(svgEl.outerHTML, "bach_core_roofline.svg", "image/svg+xml;charset=utf-8");
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Data Selectors
+  // -------------------------------------------------------------------------
+  function getOrderedModules() {
+    const order = state.metadata?.module_order || Object.keys(state.report.modules);
+    return order.map((id) => state.report.modules[id]).filter(Boolean);
+  }
+
+  function jumpToModule(moduleId) {
+    state.selectedModule = moduleId;
+    switchTab("deepdive");
+    renderDeepDive();
+  }
+
+  function switchTab(tabId) {
+    state.activeTab = tabId;
+    $$(".tab-btn").forEach((btn) => {
+      const active = btn.dataset.tab === tabId;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+    $$(".tab-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `tab-${tabId}`);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // TAB 1: OVERVIEW (全核总览)
+  // -------------------------------------------------------------------------
+  function renderOverview() {
+    renderOverviewKpis();
+    renderEfficiencyChart();
+    renderAreaLadderChart();
+    renderScorecardTable();
+  }
+
+  function renderOverviewKpis() {
+    const mods = getOrderedModules();
+    const coreMods = mods.filter((m) => !m.is_reference);
+
+    const totalCoreDc = coreMods.reduce((s, m) => s + m.area.a_dc_um2 * (m.instance_count || 1), 0);
+    const totalCoreFp = coreMods.reduce((s, m) => s + m.area.a_fp_bound_um2 * (m.instance_count || 1), 0);
+    const avgRtl = coreMods.reduce((s, m) => s + m.area.eta_rtl, 0) / coreMods.length;
+    const avgPhys = coreMods.reduce((s, m) => s + m.area.eta_total, 0) / coreMods.length;
+
+    const statusCounts = { PASS: 0, OPTIMIZE_HIGH: 0, ARCH_MISMATCH: 0, CHEAT_ALERT: 0 };
+    let timingFlags = 0;
+    mods.forEach((m) => {
+      statusCounts[m.guardrail.status] = (statusCounts[m.guardrail.status] || 0) + 1;
+      timingFlags += (m.timing.bottleneck_flags || []).length;
+    });
+
+    const muLogicEff = state.report.modules.MU?.area?.breakdown?.eta_logic_total;
+
+    $("#overview-kpis").innerHTML = `
+      <div class="kpi-card" style="--kpi-accent: var(--accent)">
+        <div class="kpi-label">全核 DC 总面积 &amp; Floorplan 下界</div>
+        <div class="kpi-value mono">${fmtArea(totalCoreDc)}</div>
+        <div class="kpi-sub mono">FP Bound: ${fmtArea(totalCoreFp)} · 含 3×RVCore (不含 Cmem ref)</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--pass-fg)">
+        <div class="kpi-label">核心平均 RTL 效率 (η_RTL / MFU)</div>
+        <div class="kpi-value mono">${fmtPct(avgRtl)}</div>
+        <div class="kpi-sub mono">5 个核心模块均值 · TS 35.0% 最低 / MU 94.9%</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--violet)">
+        <div class="kpi-label">核心平均物理效率 (η_total)</div>
+        <div class="kpi-value mono">${fmtPct(avgPhys)}</div>
+        <div class="kpi-sub mono">MU 非 SRAM 逻辑仅 ${fmtPct(muLogicEff)} · DTE 31.7%</div>
+      </div>
+      <div class="kpi-card" style="--kpi-accent: var(--opt-fg)">
+        <div class="kpi-label">活跃护栏与时序告警 (Guardrail &amp; Timing)</div>
+        <div class="kpi-value mono">${statusCounts.OPTIMIZE_HIGH + statusCounts.ARCH_MISMATCH + statusCounts.CHEAT_ALERT} 项护栏 / ${timingFlags} 时序</div>
+        <div class="kpi-sub mono">PASS ${statusCounts.PASS} · OPT ${statusCounts.OPTIMIZE_HIGH} · ARCH ${statusCounts.ARCH_MISMATCH} · CHEAT ${statusCounts.CHEAT_ALERT}</div>
+      </div>
+    `;
+  }
+
+  function renderEfficiencyChart() {
+    const mods = getOrderedModules();
+    const rows = [];
+    for (const m of mods) {
+      rows.push({
+        moduleId: m.module_id,
+        label: m.is_reference ? `${m.module_id} (ref)` : m.module_id,
+        sub: `${fmtArea(m.area.a_phys_um2)} / ${fmtArea(m.area.a_arch_um2)} / ${fmtArea(m.area.a_dc_um2)}`,
+        eta_total: m.area.eta_total * 100,
+        eta_rtl: m.area.eta_rtl * 100,
+        eta_arch: m.area.eta_arch * 100,
+        status: m.guardrail.status,
+      });
+      if (m.archetype === "matrix_dsa" && m.area.breakdown?.eta_logic_total != null) {
+        const bd = m.area.breakdown;
+        rows.push({
+          moduleId: m.module_id,
+          label: "MU (Logic)",
+          sub: `${fmtArea(bd.a_logic_phys_um2)} / ${fmtArea(bd.a_logic_arch_um2)} / ${fmtArea(bd.a_logic_dc_um2)}`,
+          eta_total: bd.eta_logic_total * 100,
+          eta_rtl: bd.eta_logic_rtl * 100,
+          eta_arch: bd.eta_logic_arch * 100,
+          status: "OPTIMIZE_HIGH",
+        });
+      }
+    }
+
+    const W = 720;
+    const leftM = 152;
+    const rightM = 128;
+    const plotW = W - leftM - rightM;
+    const topM = 20;
+    const rowH = 48;
+    const chartH = rows.length * rowH;
+    const H = topM + chartH + 34;
+    const xMax = 120;
+    const xPos = (pct) => leftM + (Math.max(0, Math.min(pct, xMax)) / xMax) * plotW;
+
+    const statusColors = {
+      PASS: "#10b981",
+      OPTIMIZE_HIGH: "#f59e0b",
+      ARCH_MISMATCH: "#06b6d4",
+      CHEAT_ALERT: "#f43f5e",
+    };
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    // Danger zone > 100%
+    svg += `<rect x="${xPos(100)}" y="${topM}" width="${xPos(xMax) - xPos(100)}" height="${chartH}" fill="var(--danger-zone)"/>`;
+
+    // Gridlines
+    for (let t = 0; t <= xMax; t += 20) {
+      const gx = xPos(t);
+      const isWall = t === 100;
+      svg += `<line x1="${gx}" y1="${topM}" x2="${gx}" y2="${topM + chartH}" stroke="${isWall ? "#f43f5e" : "var(--grid-line)"}" stroke-width="${isWall ? 2 : 1}" ${isWall ? 'stroke-dasharray="5,4"' : ""}/>`;
+      svg += `<text x="${gx}" y="${topM + chartH + 18}" text-anchor="middle" font-size="11" font-family="ui-monospace,monospace" font-weight="${isWall ? 700 : 400}" fill="${isWall ? "#f43f5e" : "var(--text-muted)"}">${t}%</text>`;
+    }
+
+    rows.forEach((r, i) => {
+      const ry = topM + i * rowH;
+      const midY = ry + rowH / 2;
+      const x0 = xPos(0);
+      const xTot = xPos(r.eta_total);
+      const xRtl = xPos(r.eta_rtl);
+      const xArch = xPos(r.eta_arch);
+      const stColor = statusColors[r.status] || "#38bdf8";
+
+      const tt = escHtml(
+        `<div class="tt-title">${r.label} · ${r.status}</div>` +
+        `<div class="tt-row"><span>A_phys / A_arch / A_DC:</span><span class="mono">${r.sub}</span></div>` +
+        `<div class="tt-row"><span>η_total (物理总效率):</span><span class="mono">${r.eta_total.toFixed(1)}%</span></div>` +
+        `<div class="tt-row"><span>η_RTL (微架构 MFU):</span><span class="mono">${r.eta_rtl.toFixed(1)}%</span></div>` +
+        `<div class="tt-row"><span>η_arch (架构效率):</span><span class="mono">${r.eta_arch.toFixed(1)}%</span></div>` +
+        `<div style="margin-top:4px;color:#94a3b8">点击进入模块深剖 →</div>`
+      );
+
+      svg += `<g class="clickable-row" data-jump-module="${escHtml(r.moduleId)}" data-tt="${tt}">`;
+      svg += `<rect x="4" y="${ry + 2}" width="${W - 8}" height="${rowH - 4}" rx="7" fill="${i % 2 ? "var(--bg-subtle)" : "transparent"}"/>`;
+
+      // Labels
+      svg += `<text x="${leftM - 12}" y="${midY - 3}" text-anchor="end" font-size="12.5" font-weight="700" fill="var(--text)">${escHtml(r.label)}</text>`;
+      svg += `<text x="${leftM - 12}" y="${midY + 12}" text-anchor="end" font-size="9.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${escHtml(r.sub)}</text>`;
+
+      // eta_total bar
+      svg += `<rect x="${x0}" y="${midY - 11}" width="${Math.max(3, xTot - x0)}" height="12" rx="3" fill="#3b82f6" opacity="0.88"/>`;
+      svg += `<text x="${xTot + 5}" y="${midY - 1}" font-size="10" font-family="ui-monospace,monospace" font-weight="600" fill="#60a5fa">${r.eta_total.toFixed(1)}%</text>`;
+
+      // eta_arch diamond on middle-bottom track
+      const dSize = 4.6;
+      svg += `<polygon points="${xArch},${midY + 9 - dSize} ${xArch + dSize},${midY + 9} ${xArch},${midY + 9 + dSize} ${xArch - dSize},${midY + 9}" fill="#a78bfa" opacity="0.92"/>`;
+
+      // eta_rtl lollipop
+      const rtlColor = r.eta_rtl > 100 ? "#f43f5e" : "var(--text)";
+      svg += `<line x1="${x0}" y1="${midY + 9}" x2="${xRtl}" y2="${midY + 9}" stroke="${rtlColor}" stroke-width="2" opacity="0.85"/>`;
+      svg += `<circle cx="${xRtl}" cy="${midY + 9}" r="4.5" fill="${rtlColor}" stroke="var(--surface)" stroke-width="1.5"/>`;
+      svg += `<text x="${xRtl + 8}" y="${midY + 13}" font-size="10" font-family="ui-monospace,monospace" font-weight="700" fill="${rtlColor}">${r.eta_rtl.toFixed(1)}%</text>`;
+
+      // Status pill right
+      const bx = W - rightM + 16;
+      svg += `<rect x="${bx}" y="${midY - 10}" width="104" height="20" rx="10" fill="${stColor}" fill-opacity="0.16" stroke="${stColor}" stroke-opacity="0.5"/>`;
+      svg += `<text x="${bx + 52}" y="${midY + 3.5}" text-anchor="middle" font-size="9.5" font-family="ui-monospace,monospace" font-weight="700" fill="${stColor}">${escHtml(r.status)}</text>`;
+      svg += `</g>`;
+    });
+
+    svg += `</svg>`;
+    const container = $("#overview-eff-chart");
+    container.innerHTML = svg;
+    bindTooltipTargets(container);
+    $$("[data-jump-module]", container).forEach((g) => {
+      g.addEventListener("click", () => jumpToModule(g.getAttribute("data-jump-module")));
+    });
+  }
+
+  function renderAreaLadderChart() {
+    const mods = getOrderedModules();
+    const isLog = state.ladderMode === "log";
+
+    const W = 560;
+    const leftM = 74;
+    const rightM = 24;
+    const topM = 30;
+    const rowH = 54;
+    const plotW = W - leftM - rightM;
+    const chartH = mods.length * rowH;
+    const H = topM + chartH + 34;
+
+    const minLog = 4.0; // 10^4 = 10k um2
+    const maxLog = 8.0; // 10^8 = 100 mm2
+    const maxNorm = 190; // % of A_DC
+
+    const xVal = (val, dcVal) => {
+      if (isLog) {
+        const lg = Math.log10(Math.max(val, 1e4));
+        return leftM + ((Math.min(maxLog, Math.max(minLog, lg)) - minLog) / (maxLog - minLog)) * plotW;
+      }
+      const pct = dcVal > 0 ? (val / dcVal) * 100 : 0;
+      return leftM + (Math.min(maxNorm, Math.max(0, pct)) / maxNorm) * plotW;
+    };
+
+    const tiers = [
+      { key: "a_phys_um2", name: "A_phys", color: "#34d399" },
+      { key: "a_arch_um2", name: "A_arch", color: "#38bdf8" },
+      { key: "a_dc_um2", name: "A_DC", color: "#f59e0b" },
+      { key: "a_fp_bound_um2", name: "A_FP_bound", color: "#a78bfa" },
+    ];
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+
+    // Legend top
+    tiers.forEach((t, idx) => {
+      const lx = leftM + idx * 112;
+      svg += `<circle cx="${lx}" cy="12" r="4.5" fill="${t.color}"/>`;
+      svg += `<text x="${lx + 9}" y="16" font-size="11" font-family="ui-monospace,monospace" fill="var(--text-secondary)">${t.name}</text>`;
+    });
+
+    // Gridlines
+    if (isLog) {
+      [
+        [4, "10k"],
+        [5, "100k"],
+        [6, "1M (1mm²)"],
+        [7, "10mm²"],
+        [8, "100mm²"],
+      ].forEach(([exp, lbl]) => {
+        const gx = leftM + ((exp - minLog) / (maxLog - minLog)) * plotW;
+        svg += `<line x1="${gx}" y1="${topM}" x2="${gx}" y2="${topM + chartH}" stroke="var(--grid-line)" stroke-width="1"/>`;
+        svg += `<text x="${gx}" y="${topM + chartH + 18}" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${lbl}</text>`;
+      });
+    } else {
+      [0, 50, 100, 150, 190].forEach((pct) => {
+        const gx = leftM + (pct / maxNorm) * plotW;
+        const isDc = pct === 100;
+        svg += `<line x1="${gx}" y1="${topM}" x2="${gx}" y2="${topM + chartH}" stroke="${isDc ? "#f59e0b" : "var(--grid-line)"}" stroke-width="${isDc ? 1.6 : 1}" ${isDc ? 'stroke-dasharray="4,3"' : ""}/>`;
+        svg += `<text x="${gx}" y="${topM + chartH + 18}" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" fill="${isDc ? "#f59e0b" : "var(--text-muted)"}">${pct}%</text>`;
+      });
+    }
+
+    mods.forEach((m, idx) => {
+      const ry = topM + idx * rowH;
+      const midY = ry + rowH / 2;
+      const a = m.area;
+      const xs = tiers.map((t) => xVal(a[t.key], a.a_dc_um2));
+
+      const tt = escHtml(
+        `<div class="tt-title">${m.module_id} 4-Tier Area Ladder</div>` +
+        `<div class="tt-row"><span>Tier-0 A_phys:</span><span class="mono">${fmtArea(a.a_phys_um2)}</span></div>` +
+        `<div class="tt-row"><span>Tier-1 A_arch:</span><span class="mono">${fmtArea(a.a_arch_um2)}</span></div>` +
+        `<div class="tt-row"><span>Tier-2 A_DC:</span><span class="mono">${fmtArea(a.a_dc_um2)}</span></div>` +
+        `<div class="tt-row"><span>Tier-3 A_FP_bound:</span><span class="mono">${fmtArea(a.a_fp_bound_um2)}</span></div>` +
+        `<div class="tt-row"><span>FP / DC Ratio:</span><span class="mono">${(a.a_fp_bound_um2 / a.a_dc_um2).toFixed(2)}×</span></div>`
+      );
+
+      svg += `<g class="clickable-row" data-jump-module="${escHtml(m.module_id)}" data-tt="${tt}">`;
+      svg += `<rect x="4" y="${ry + 3}" width="${W - 8}" height="${rowH - 6}" rx="6" fill="${idx % 2 ? "var(--bg-subtle)" : "transparent"}"/>`;
+      svg += `<text x="${leftM - 10}" y="${midY + 4}" text-anchor="end" font-size="12" font-weight="700" fill="var(--text)">${escHtml(m.module_id)}</text>`;
+
+      // Connecting range bars
+      svg += `<line x1="${xs[0]}" y1="${midY}" x2="${xs[3]}" y2="${midY}" stroke="var(--border-strong)" stroke-width="3" stroke-linecap="round"/>`;
+      svg += `<line x1="${xs[0]}" y1="${midY}" x2="${xs[1]}" y2="${midY}" stroke="#34d399" stroke-width="4" stroke-linecap="round" opacity="0.65"/>`;
+      svg += `<line x1="${xs[1]}" y1="${midY}" x2="${xs[2]}" y2="${midY}" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" opacity="0.7"/>`;
+      svg += `<line x1="${xs[2]}" y1="${midY}" x2="${xs[3]}" y2="${midY}" stroke="#a78bfa" stroke-width="4" stroke-linecap="round" opacity="0.65"/>`;
+
+      // Tier dots
+      tiers.forEach((t, ti) => {
+        svg += `<circle cx="${xs[ti]}" cy="${midY}" r="5.2" fill="${t.color}" stroke="var(--surface)" stroke-width="1.5"/>`;
+      });
+
+      // Right-end annotation
+      const endLabel = isLog ? fmtArea(a.a_fp_bound_um2) : `${((a.a_fp_bound_um2 / a.a_dc_um2) * 100).toFixed(0)}%`;
+      svg += `<text x="${Math.min(W - 8, xs[3] + 9)}" y="${midY + 4}" font-size="9.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${endLabel}</text>`;
+      svg += `</g>`;
+    });
+
+    svg += `</svg>`;
+    const container = $("#overview-area-ladder");
+    container.innerHTML = svg;
+    bindTooltipTargets(container);
+    $$("[data-jump-module]", container).forEach((g) => {
+      g.addEventListener("click", () => jumpToModule(g.getAttribute("data-jump-module")));
+    });
+  }
+
+  function renderScorecardTable() {
+    const mods = getOrderedModules();
+    const rowsHtml = [];
+    for (const m of mods) {
+      const wnsStr = m.timing.wns_ps == null ? "—" : `${m.timing.wns_ps.toFixed(1)} ps`;
+      const lvlStr = m.timing.logic_levels == null ? "—" : `${m.timing.logic_levels}L`;
+      const refTag = m.is_reference ? ` <span class="badge badge-INFO">ref</span>` : "";
+      rowsHtml.push(`
+        <tr class="row-click" data-jump-module="${escHtml(m.module_id)}">
+          <td><strong>${escHtml(m.module_id)}</strong>${refTag}</td>
+          <td><code>${escHtml(m.archetype)}</code></td>
+          <td class="num">${m.instance_count}×</td>
+          <td class="num">${fmtArea(m.area.a_phys_um2)}</td>
+          <td class="num">${fmtArea(m.area.a_arch_um2)}</td>
+          <td class="num"><strong>${fmtArea(m.area.a_dc_um2)}</strong></td>
+          <td class="num">${fmtArea(m.area.a_fp_bound_um2)}</td>
+          <td class="num">${fmtPct(m.area.eta_arch)}</td>
+          <td class="num"><strong>${fmtPct(m.area.eta_rtl)}</strong></td>
+          <td class="num">${fmtPct(m.area.eta_total)}</td>
+          <td class="num">${wnsStr} / ${lvlStr}</td>
+          <td>${statusBadge(m.guardrail.status)}</td>
+        </tr>
+      `);
+      if (m.archetype === "matrix_dsa" && m.area.breakdown?.eta_logic_total != null) {
+        const bd = m.area.breakdown;
+        rowsHtml.push(`
+          <tr class="row-click sub-row" data-jump-module="${escHtml(m.module_id)}">
+            <td style="padding-left:24px">↳ <strong>MU (Logic-only)</strong></td>
+            <td><code>non-SRAM</code></td>
+            <td class="num">1×</td>
+            <td class="num">${fmtArea(bd.a_logic_phys_um2)}</td>
+            <td class="num">${fmtArea(bd.a_logic_arch_um2)}</td>
+            <td class="num"><strong>${fmtArea(bd.a_logic_dc_um2)}</strong></td>
+            <td class="num">—</td>
+            <td class="num">${fmtPct(bd.eta_logic_arch)}</td>
+            <td class="num"><strong>${fmtPct(bd.eta_logic_rtl)}</strong></td>
+            <td class="num"><strong>${fmtPct(bd.eta_logic_total)}</strong></td>
+            <td class="num">—</td>
+            <td>${statusBadge("OPTIMIZE_HIGH")}</td>
+          </tr>
+        `);
+      }
+    }
+    const tbody = $("#overview-scorecard-body");
+    tbody.innerHTML = rowsHtml.join("");
+    $$("tr[data-jump-module]", tbody).forEach((tr) => {
+      tr.addEventListener("click", () => jumpToModule(tr.getAttribute("data-jump-module")));
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // TAB 2: MODULE DEEP-DIVE (模块深剖)
+  // -------------------------------------------------------------------------
+  const MODULE_RECS = {
+    TS: [
+      "当前组合逻辑占比 >85%（394.5k cells，49 级逻辑），WNS -310ps 击穿 -300ps 红线。",
+      "参考 12-05 合法优化案例（stream_map 组合逻辑 -60%，状态 FF 仅 -16% 保留 ≥12k bit），可在不触发防作弊告警前提下释放 ~40% 面积并将级数压至 ≤24L。",
+      "优化 trigger path 组合深度以缩短进入 DTE InCh 的 5T 触发延迟。",
+    ],
+    DTE: [
+      "当前 η_RTL = 93.2% 已贴近 FF-32 微架构下界，单纯砍 FF 深度会跌破 Little's Law 地板（InCh ≥ 24、OutCh ≥ 33）触发 CHEAT_ALERT。",
+      "唯一合法大幅降面积路径：将 8 通道 64KB FF Payload Buffer 替换为 SRAM Macro（预计释放 ~482k µm² / -62%，η_total 31.7% → >83%）。",
+      "同步将 OutCh pbuf 从 32 补齐至 33，消除 Mmem 30T 读延迟下的 3% 带宽缺口（248.24 → 256 B/T）。",
+    ],
+    RVCore: [
+      "面积已达标（η_RTL = 89.0%，SRAM 占比 46%），核心瓶颈在于 IO 边界时序与单线程 DSAW 派发吞吐。",
+      "在 IO=0.50ns / SU=0.10ns 约束下，T_eff 骤降至 400ps 导致 WNS -692.4ps 悬崖；建议在边界打拍（IO Register Slicing）收紧路径。",
+      "开启 WB Bypass（cycles/write 3.2T → 1.0T）可将 7KB 包派发能力从 103.9 B/T 拉升至 286.7 B/T，彻底喂饱 DTE 256 B/T 端口。",
+    ],
+    VU: [
+      "6T SS_cold 下 1.010 mm² 时序未收敛（WNS -392ps）；切至 9T TT Tight 可收敛（-67.8ps）但引入 +35% 面积代价（1.360 mm²）。",
+      "建议对关键 30 级计算通路定向插流水级，保住 6T 面积基线同时满足 1 GHz 收敛。",
+      "AI_ridge 仅 0.25–0.50 Ops/Byte，VecADD/TopK 等低 AI 算子受限于 128 GB/s Cmem，应优先做算子融合（RMSNorm+Residual、SwiGLU 融合）。",
+    ],
+    MU: [
+      "占全核 ~98% 面积，36 MiB SRAM LEF（37.205 mm²）已达 12nm 物理下界 85.2%，Floorplan 70.56 mm² 受限于 52.7% Macro 填充上限。",
+      "Batch=1 LLM Decode GEMV 在 W16A16 / W8A8 / W4A8 三档精度下完美对齐 8 TB/s Mmem 脊点（100% 理论利用率）。",
+      "最高 ROI 优化靶点是非 SRAM 逻辑（7.67 mm²，η_logic_total 仅 37.9%）：其中 DW_fifo 占 HAPPA 逻辑约 42%，建议压缩缓冲冗余与重复控制逻辑。",
+    ],
+    Cmem: [
+      "作为物理模型交叉验证标杆：32 KiB Scale Array 用 1024 深 FF 实现耗费 1.055 mm²（高达 SRAM 物理下界 57.7k µm² 的 18.3×）。",
+      "该 32 KiB FF 面积几乎等于整块 1 MiB Data SRAM（1.26 mm²，容量大 32 倍）！",
+      "工程行动：将 cm_scale_sram_ff 替换为紧凑 SRAM Macro，立省 ~1.0 mm² 核心面积。",
+    ],
+  };
+
+  function renderDeepDive() {
+    renderDeepDivePills();
+    const m = state.report.modules[state.selectedModule];
+    const cfgMod = state.config.modules[state.selectedModule];
+    if (!m || !cfgMod) return;
+
+    // Hero
+    $("#deepdive-hero").innerHTML = `
+      <div>
+        <h2 style="margin:0;font-size:18px">${escHtml(m.name)}</h2>
+        <p class="card-desc" style="margin-top:4px">${escHtml(cfgMod.role || m.notes)}</p>
+        <div class="hero-meta">
+          <span class="meta-tag mono">inst: ${escHtml(m.instance_name)}</span>
+          <span class="meta-tag mono">archetype: ${escHtml(m.archetype)}</span>
+          <span class="meta-tag mono">count: ${m.instance_count}×</span>
+          ${m.power_mw != null ? `<span class="meta-tag mono">power anchor: ${m.power_mw.toFixed(2)} mW</span>` : ""}
+          ${m.is_reference ? `<span class="meta-tag">Validation Reference</span>` : ""}
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        ${statusBadge(m.guardrail.status)}
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-jump-sandbox">送入体检台测试 →</button>
+      </div>
+    `;
+    $("#btn-jump-sandbox").addEventListener("click", () => {
+      state.sandboxModule = m.module_id;
+      switchTab("guardrail");
+      populateSandboxForm(m.module_id);
+      runSandboxCheck();
+    });
+
+    // Area Card
+    const a = m.area;
+    const bdEntries = Object.entries(a.breakdown || {})
+      .slice(0, 6)
+      .map(([k, v]) => {
+        const valStr = typeof v === "number" ? (k.includes("um2") ? fmtArea(v) : k.startsWith("eta_") || k.includes("share") ? fmtPct(v) : String(v)) : String(v);
+        return `<div class="kv-item"><div class="kv-label mono">${escHtml(k)}</div><div class="kv-val mono" style="font-size:13.5px">${escHtml(valStr)}</div></div>`;
+      })
+      .join("");
+
+    $("#deepdive-area-card").innerHTML = `
+      <div class="card-header">
+        <div>
+          <h3>面积 4-Tier 分解 (Area Breakdown)</h3>
+          <p class="card-desc">A_phys → A_arch → A_DC → A_FP_bound</p>
+        </div>
+        <span class="mono" style="font-size:12px;color:var(--accent)">η_total ${fmtPct(a.eta_total)}</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-item"><div class="kv-label">Tier-0 物理下界 (A_phys)</div><div class="kv-val mono">${fmtArea(a.a_phys_um2)}</div></div>
+        <div class="kv-item"><div class="kv-label">Tier-1 微架构下界 (A_arch)</div><div class="kv-val mono">${fmtArea(a.a_arch_um2)}</div></div>
+        <div class="kv-item"><div class="kv-label">Tier-2 DC 综合实测 (A_DC)</div><div class="kv-val mono" style="color:var(--opt-fg)">${fmtArea(a.a_dc_um2)}</div></div>
+        <div class="kv-item"><div class="kv-label">Tier-3 Floorplan 下界</div><div class="kv-val mono" style="color:var(--violet)">${fmtArea(a.a_fp_bound_um2)}</div></div>
+        <div class="kv-item"><div class="kv-label">架构效率 η_arch</div><div class="kv-val mono">${fmtPct(a.eta_arch)}</div></div>
+        <div class="kv-item"><div class="kv-label">RTL 效率 η_RTL (MFU)</div><div class="kv-val mono" style="color:var(--accent)">${fmtPct(a.eta_rtl)}</div></div>
+      </div>
+      ${bdEntries ? `<div class="kv-grid" style="margin-top:10px">${bdEntries}</div>` : ""}
+    `;
+
+    // Timing Card
+    const t = m.timing;
+    const ssScale = state.config.tech_lib.corner_tmin_ss_over_tt || 1.71;
+    const flagHtml = t.bottleneck_flags?.length
+      ? t.bottleneck_flags.map((f) => `<span class="flag-chip">${escHtml(f)}</span>`).join("")
+      : `<span class="flag-chip ok">No Active Timing Violation Flags</span>`;
+    $("#deepdive-timing-card").innerHTML = `
+      <div class="card-header">
+        <div>
+          <h3>时序包络与频率屋顶 (Timing Envelope)</h3>
+          <p class="card-desc">Corner: <code>${escHtml(cfgMod.actuals.corner || "ss_cold")}</code> · TT→SS 缩放 <code>${ssScale}×</code></p>
+        </div>
+        <span class="mono" style="font-size:12px;color:var(--text-secondary)">Clk ${t.clk_period_ps} ps</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-item"><div class="kv-label">有效窗口 T_eff</div><div class="kv-val mono">${t.t_eff_ps.toFixed(0)} ps</div></div>
+        <div class="kv-item"><div class="kv-label">安全级数上限 L_max</div><div class="kv-val mono">${t.l_max_safe.toFixed(1)} L</div></div>
+        <div class="kv-item"><div class="kv-label">实测 WNS</div><div class="kv-val mono" style="color:${t.wns_ps != null && t.wns_ps < -300 ? "var(--cheat-fg)" : "var(--text)"}">${t.wns_ps == null ? "—" : `${t.wns_ps.toFixed(1)} ps`}</div></div>
+        <div class="kv-item"><div class="kv-label">实测逻辑级数 Levels</div><div class="kv-val mono">${t.logic_levels == null ? "—" : `${t.logic_levels} L`}</div></div>
+        <div class="kv-item"><div class="kv-label">T_min (实测 / SS 估算)</div><div class="kv-val mono" style="font-size:13.5px">${t.tmin_actual_ps == null ? "—" : `${t.tmin_actual_ps} / ${t.tmin_ss_est_ps} ps`}</div></div>
+        <div class="kv-item"><div class="kv-label">估算频率上限 f_max</div><div class="kv-val mono">${t.f_max_ghz == null ? "—" : `${t.f_max_ghz.toFixed(2)} GHz`}</div></div>
+      </div>
+      <div style="margin-top:10px">${flagHtml}</div>
+    `;
+
+    // Throughput Card
+    const tp = m.throughput;
+    const metricPills = Object.entries(tp.metrics || {})
+      .map(([k, v]) => `<div class="kv-item"><div class="kv-label mono">${escHtml(k)}</div><div class="kv-val mono" style="font-size:14px">${escHtml(String(v))}</div></div>`)
+      .join("");
+    $("#deepdive-throughput-card").innerHTML = `
+      <div class="card-header">
+        <div>
+          <h3>吞吐与带宽屋顶 (Throughput / BW)</h3>
+          <p class="card-desc">Active bottleneck: <code>${escHtml(tp.active_bottleneck || "none")}</code></p>
+        </div>
+      </div>
+      <p style="margin:0 0 10px;font-size:13.5px;color:var(--text)">${escHtml(tp.summary)}</p>
+      ${metricPills ? `<div class="kv-grid">${metricPills}</div>` : ""}
+      ${m.notes ? `<p class="card-desc" style="margin-top:12px"><strong>实测备注：</strong>${escHtml(m.notes)}</p>` : ""}
+    `;
+
+    // Guardrail + Recommendations Card
+    const g = m.guardrail;
+    const recs = MODULE_RECS[m.module_id] || [];
+    $("#deepdive-guardrail-card").innerHTML = `
+      <div class="card-header">
+        <div>
+          <h3>护栏不变量与工程建议 (Guardrails &amp; Actions)</h3>
+          <p class="card-desc">${escHtml(cfgMod.guardrails?.description || "")}</p>
+        </div>
+        ${statusBadge(g.status)}
+      </div>
+      <div style="font-size:12.5px;color:var(--text-secondary)">
+        <strong>判据结论 (${g.is_legal ? "Legal" : "Illegal"})：</strong>
+        <ul class="flag-list">
+          ${g.reasons.map((r) => `<li>${escHtml(r)}</li>`).join("")}
+          ${(g.warnings || []).map((w) => `<li style="color:var(--opt-fg)">⚠ ${escHtml(w)}</li>`).join("")}
+        </ul>
+      </div>
+      <div style="margin-top:12px;font-size:12.5px">
+        <strong style="color:var(--accent)">工程优化建议：</strong>
+        <ul class="rec-list">
+          ${recs.map((r) => `<li>${escHtml(r)}</li>`).join("")}
+        </ul>
+      </div>
+    `;
+
+    // Render dedicated interactive visual
+    renderModuleVisual(m.module_id, m, cfgMod);
+  }
+
+  function renderDeepDivePills() {
+    const mods = getOrderedModules();
+    const bar = $("#deepdive-module-pills");
+    bar.innerHTML = mods
+      .map(
+        (m) => `
+        <button type="button" class="module-pill ${m.module_id === state.selectedModule ? "active" : ""}" data-mod="${escHtml(m.module_id)}">
+          <span class="status-dot dot-${escHtml(m.guardrail.status)}"></span>
+          ${escHtml(m.module_id)}
+          ${m.is_reference ? `<span style="font-size:10px;opacity:0.65">(ref)</span>` : ""}
+        </button>
+      `
+      )
+      .join("");
+    $$(".module-pill", bar).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedModule = btn.dataset.mod;
+        renderDeepDive();
+      });
+    });
+  }
+
+  function renderModuleVisual(moduleId, m, cfgMod) {
+    const panel = $("#deepdive-visual-panel");
+    if (moduleId === "DTE") return renderDteVisual(panel);
+    if (moduleId === "MU") return renderMuVisual(panel, m);
+    if (moduleId === "VU") return renderVuVisual(panel, m, cfgMod);
+    if (moduleId === "TS") return renderTsVisual(panel, m, cfgMod);
+    if (moduleId === "RVCore") return renderRvVisual(panel, m, cfgMod);
+    if (moduleId === "Cmem") return renderCmemVisual(panel, m, cfgMod);
+    panel.innerHTML = `<p class="card-desc">No dedicated visual for this module.</p>`;
+  }
+
+  // ---- DTE: Interactive 6-Ceiling Bandwidth Roofline Curve ----
+  function renderDteVisual(panel) {
+    const p = state.dteParams;
+    panel.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>DTE 6-Ceiling 精确带宽屋顶仿真器 (512B – 32KB)</h2>
+          <p class="card-desc">实时调用 <code>POST /api/dte-sweep</code> 计算 6 条硬约束天花板与 Little's Law 最小缓存深度</p>
+        </div>
+        <div class="segmented" id="dte-target-toggle">
+          <button type="button" class="seg-btn ${p.target === "mmem" ? "active" : ""}" data-target="mmem">Mmem (30T)</button>
+          <button type="button" class="seg-btn ${p.target === "cmem" ? "active" : ""}" data-target="cmem">Cmem (10T/13T)</button>
+        </div>
+      </div>
+
+      <div id="dte-cheat-banner" class="alert-banner is-ok">正在计算 Little's Law 护栏...</div>
+
+      <div class="dte-layout">
+        <div class="control-panel">
+          <div class="slider-row">
+            <div class="slider-head"><span>InCh Buffer Depth (entries)</span><span class="mono" id="val-in_buf_depth">${p.in_buf_depth}</span></div>
+            <input type="range" min="8" max="48" step="1" value="${p.in_buf_depth}" data-dte-param="in_buf_depth" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>RVCore Writes (n_rv_writes)</span><span class="mono" id="val-n_rv_writes">${p.n_rv_writes}</span></div>
+            <input type="range" min="1" max="24" step="1" value="${p.n_rv_writes}" data-dte-param="n_rv_writes" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>RV Cycles/Write (1.0 Ideal / 3.2 FW)</span><span class="mono" id="val-rv_cycles_per_write">${p.rv_cycles_per_write.toFixed(1)}T</span></div>
+            <input type="range" min="1.0" max="3.4" step="0.2" value="${p.rv_cycles_per_write}" data-dte-param="rv_cycles_per_write" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>InCh TaskQ Depth</span><span class="mono" id="val-taskq_in">${p.taskq_in}</span></div>
+            <input type="range" min="1" max="8" step="1" value="${p.taskq_in}" data-dte-param="taskq_in" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>Write Outstanding (wostd)</span><span class="mono" id="val-wostd">${p.wostd}</span></div>
+            <input type="range" min="8" max="64" step="1" value="${p.wostd}" data-dte-param="wostd" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>OutCh Payload Buf (outch_pbuf)</span><span class="mono" id="val-outch_pbuf">${p.outch_pbuf}</span></div>
+            <input type="range" min="8" max="48" step="1" value="${p.outch_pbuf}" data-dte-param="outch_pbuf" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>Router TX Credit (C_tx)</span><span class="mono" id="val-tx_credit">${p.tx_credit}</span></div>
+            <input type="range" min="4" max="32" step="1" value="${p.tx_credit}" data-dte-param="tx_credit" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span>TX Credit Return RTT (d)</span><span class="mono" id="val-credit_return_d">${p.credit_return_d}T</span></div>
+            <input type="range" min="2" max="36" step="1" value="${p.credit_return_d}" data-dte-param="credit_return_d" />
+          </div>
+          <div style="display:flex;gap:8px;margin-top:4px">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-dte-preset-nom" style="flex:1">基线 32/32</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-dte-preset-hack" style="flex:1;color:var(--cheat-fg)">模拟 12-05 作弊</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="svg-stage" id="dte-roofline-svg"></div>
+          <div class="kv-grid" id="dte-sweep-kpis" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px"></div>
+        </div>
+      </div>
+    `;
+
+    $$("#dte-target-toggle .seg-btn", panel).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.dteParams.target = btn.dataset.target;
+        $$("#dte-target-toggle .seg-btn", panel).forEach((b) => b.classList.toggle("active", b === btn));
+        updateDteSweep();
+      });
+    });
+
+    $$("input[data-dte-param]", panel).forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const key = inp.dataset.dteParam;
+        const val = Number(inp.value);
+        state.dteParams[key] = val;
+        const lbl = $(`#val-${key}`, panel);
+        if (lbl) lbl.textContent = key === "rv_cycles_per_write" ? `${val.toFixed(1)}T` : key === "credit_return_d" ? `${val}T` : String(val);
+        updateDteSweep();
+      });
+    });
+
+    $("#btn-dte-preset-nom", panel).addEventListener("click", () => {
+      Object.assign(state.dteParams, {
+        target: "mmem", n_rv_writes: 1, rv_cycles_per_write: 1.0, taskq_in: 2,
+        wostd: 32, outch_pbuf: 32, tx_credit: 16, credit_return_d: 6, in_buf_depth: 32,
+      });
+      renderDteVisual(panel);
+    });
+    $("#btn-dte-preset-hack", panel).addEventListener("click", () => {
+      Object.assign(state.dteParams, {
+        target: "mmem", n_rv_writes: 1, rv_cycles_per_write: 1.0, taskq_in: 2,
+        wostd: 32, outch_pbuf: 11, tx_credit: 16, credit_return_d: 6, in_buf_depth: 8,
+      });
+      renderDteVisual(panel);
+    });
+
+    updateDteSweep();
+  }
+
+  let dteSweepSeq = 0;
+  async function updateDteSweep() {
+    const seq = ++dteSweepSeq;
+    try {
+      const data = await apiDteSweep(state.dteParams);
+      if (seq !== dteSweepSeq) return;
+      state.dteSweepData = data;
+      drawDteSweepSvg(data);
+    } catch (err) {
+      const b = $("#dte-cheat-banner");
+      if (b) {
+        b.className = "alert-banner";
+        b.textContent = `DTE sweep error: ${err.message}`;
+      }
+    }
+  }
+
+  function drawDteSweepSvg(data) {
+    const banner = $("#dte-cheat-banner");
+    if (banner) {
+      if (data.cheat_alert) {
+        banner.className = "alert-banner pulse";
+        banner.innerHTML = `🚨 <strong>CHEAT_ALERT：</strong> ${escHtml(data.cheat_reasons.join("；"))}（单通道满速必将反压停顿！）`;
+      } else if (data.out_buf_warning) {
+        banner.className = "alert-banner";
+        banner.style.borderColor = "var(--opt-bd)";
+        banner.style.background = "var(--opt-bg)";
+        banner.style.color = "var(--opt-fg)";
+        banner.innerHTML = `⚠ <strong>边界提示：</strong> InCh 深度 ${data.params.in_buf_depth} ≥ d_in_min=${data.d_in_min}（合法）；OutCh pbuf=${data.params.outch_pbuf} 距理想 d_out_min=${data.d_out_min} 差 1 项（-3% Mmem 读带宽）。`;
+      } else {
+        banner.className = "alert-banner is-ok";
+        banner.style = "";
+        banner.innerHTML = `✓ <strong>Little's Law 合法通过：</strong> InCh=${data.params.in_buf_depth} ≥ d_in_min (${data.d_in_min}) · OutCh=${data.params.outch_pbuf} ≥ d_out_min (${data.d_out_min})`;
+      }
+    }
+
+    const pts = data.points;
+    const W = 740;
+    const H = 330;
+    const leftM = 58;
+    const rightM = 28;
+    const topM = 34;
+    const botM = 46;
+    const plotW = W - leftM - rightM;
+    const plotH = H - topM - botM;
+    const yMax = 280;
+
+    const xOf = (i) => leftM + (i / (pts.length - 1)) * plotW;
+    const yOf = (v) => topM + plotH - (Math.min(yMax, Math.max(0, v)) / yMax) * plotH;
+
+    const series = [
+      { key: "port_peak", name: "Port Peak", color: "#94a3b8", dash: "4,4" },
+      { key: "taskq_pipe", name: "TaskQ Pipe", color: "#38bdf8", dash: "" },
+      { key: "wostd", name: "wostd", color: "#f59e0b", dash: "6,3" },
+      { key: "outch_pbuf", name: "OutCh pbuf", color: "#a78bfa", dash: "3,3" },
+      { key: "tx_credit", name: "TX Credit", color: "#22d3ee", dash: "8,3" },
+      { key: "rv_dispatch", name: "RV Dispatch", color: "#fb7185", dash: "" },
+    ];
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+
+    // Legend
+    series.forEach((s, idx) => {
+      const lx = leftM + idx * 108;
+      svg += `<line x1="${lx}" y1="14" x2="${lx + 16}" y2="14" stroke="${s.color}" stroke-width="2.2" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""}/>`;
+      svg += `<text x="${lx + 21}" y="18" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-secondary)">${s.name}</text>`;
+    });
+
+    // Y grid
+    [0, 64, 128, 192, 256].forEach((yv) => {
+      const gy = yOf(yv);
+      svg += `<line x1="${leftM}" y1="${gy}" x2="${W - rightM}" y2="${gy}" stroke="${yv === 256 ? "rgba(56,189,248,0.35)" : "var(--grid-line)"}" stroke-width="1"/>`;
+      svg += `<text x="${leftM - 8}" y="${gy + 4}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${yv}</text>`;
+    });
+    svg += `<text x="14" y="${topM + plotH / 2}" transform="rotate(-90 14 ${topM + plotH / 2})" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Bandwidth (B/cycle = GB/s @ 1GHz)</text>`;
+
+    // X ticks
+    pts.forEach((pt, i) => {
+      const gx = xOf(i);
+      const lbl = pt.packet_bytes >= 1024 ? `${pt.packet_bytes / 1024}KB` : `${pt.packet_bytes}B`;
+      svg += `<line x1="${gx}" y1="${topM}" x2="${gx}" y2="${topM + plotH}" stroke="var(--grid-line)" stroke-width="1"/>`;
+      svg += `<text x="${gx}" y="${H - 18}" text-anchor="middle" font-size="11" font-family="ui-monospace,monospace" fill="var(--text-secondary)">${lbl}</text>`;
+    });
+
+    // 6 ceiling lines
+    series.forEach((s) => {
+      const d = pts
+        .map((pt, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(pt.ceilings_bpc[s.key] ?? yMax).toFixed(1)}`)
+        .join(" ");
+      svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.9" opacity="0.82" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""}/>`;
+    });
+
+    // Effective min envelope (bold emerald/crimson if cheat)
+    const envColor = data.cheat_alert ? "#f43f5e" : "#10b981";
+    const envPath = pts.map((pt, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(pt.effective_bw_bpc).toFixed(1)}`).join(" ");
+    const areaPath = `${envPath} L${xOf(pts.length - 1).toFixed(1)},${yOf(0).toFixed(1)} L${xOf(0).toFixed(1)},${yOf(0).toFixed(1)} Z`;
+    svg += `<path d="${areaPath}" fill="${envColor}" opacity="0.11"/>`;
+    svg += `<path d="${envPath}" fill="none" stroke="${envColor}" stroke-width="3.2" stroke-linejoin="round"/>`;
+
+    // Interactive hover points
+    pts.forEach((pt, i) => {
+      const cx = xOf(i);
+      const cy = yOf(pt.effective_bw_bpc);
+      const lbl = pt.packet_bytes >= 1024 ? `${pt.packet_bytes / 1024} KB` : `${pt.packet_bytes} B`;
+      const rows = Object.entries(pt.ceilings_bpc)
+        .map(([k, v]) => `<div class="tt-row"><span style="${k === pt.active_bottleneck ? "color:#fbbf24;font-weight:700" : ""}">${k}:</span><span class="mono">${v.toFixed(2)} B/T</span></div>`)
+        .join("");
+      const tt = escHtml(
+        `<div class="tt-title">Packet ${lbl} (${pt.packet_beats} beats)</div>` +
+        `<div class="tt-row"><span>Effective BW (min):</span><span class="mono" style="color:#34d399;font-weight:700">${pt.effective_bw_bpc.toFixed(2)} B/T</span></div>` +
+        `<div class="tt-row"><span>Active Bottleneck:</span><span class="mono">${pt.active_bottleneck}</span></div>` +
+        `<hr style="border:none;border-top:1px solid rgba(148,163,184,0.2);margin:5px 0"/>` +
+        rows
+      );
+      svg += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="${envColor}" stroke="var(--surface)" stroke-width="2" data-tt="${tt}" style="cursor:pointer"/>`;
+      svg += `<text x="${cx}" y="${cy - 10}" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" font-weight="700" fill="${envColor}">${pt.effective_bw_bpc.toFixed(0)}</text>`;
+    });
+
+    svg += `</svg>`;
+    const stage = $("#dte-roofline-svg");
+    if (stage) {
+      stage.innerHTML = svg;
+      bindTooltipTargets(stage);
+    }
+
+    const pt4k = pts.find((x) => x.packet_bytes === 4096) || pts[3];
+    const pt16k = pts.find((x) => x.packet_bytes === 16384) || pts[5];
+    const kpiBox = $("#dte-sweep-kpis");
+    if (kpiBox) {
+      kpiBox.innerHTML = `
+        <div class="kv-item"><div class="kv-label">d_in_min (23 + n_rv)</div><div class="kv-val mono" style="color:${data.in_buf_violation ? "var(--cheat-fg)" : "var(--pass-fg)"}">${data.d_in_min} entries</div></div>
+        <div class="kv-item"><div class="kv-label">d_out_min (R_mem + 3)</div><div class="kv-val mono">${data.d_out_min} entries</div></div>
+        <div class="kv-item"><div class="kv-label">4KB 有效带宽 / 瓶颈</div><div class="kv-val mono" style="font-size:14px">${pt4k.effective_bw_bpc.toFixed(1)} B/T <span style="font-size:11px;color:var(--text-muted)">(${pt4k.active_bottleneck})</span></div></div>
+        <div class="kv-item"><div class="kv-label">16KB 有效带宽 / 瓶颈</div><div class="kv-val mono" style="font-size:14px">${pt16k.effective_bw_bpc.toFixed(2)} B/T <span style="font-size:11px;color:var(--text-muted)">(${pt16k.active_bottleneck})</span></div></div>
+      `;
+    }
+  }
+
+  // ---- MU: Log-Log Compute-vs-Mmem Roofline + SRAM vs Logic Breakdown ----
+  function renderMuVisual(panel, m) {
+    const modes = m.throughput.ceilings;
+    const sel = state.muPrecision;
+    const bd = m.area.breakdown;
+
+    panel.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>MU Batch=1 精确 Ridge 对齐 (Log-Log Roofline) &amp; 非 SRAM 逻辑剖析</h2>
+          <p class="card-desc">切换 W16A16 / W8A8 / W4A8 观察 8 TB/s Mmem 带宽斜线与三档算力天花板的精确脊点对齐</p>
+        </div>
+        <div class="segmented" id="mu-prec-toggle">
+          ${["W16A16", "W8A8", "W4A8"].map((k) => `<button type="button" class="seg-btn ${sel === k ? "active" : ""}" data-prec="${k}">${k}</button>`).join("")}
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="svg-stage" id="mu-roofline-svg"></div>
+        <div class="svg-stage" id="mu-logic-svg"></div>
+      </div>
+    `;
+
+    $$("#mu-prec-toggle .seg-btn", panel).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.muPrecision = btn.dataset.prec;
+        renderMuVisual(panel, m);
+      });
+    });
+
+    // Log-Log SVG: X = AI (0.125 to 32 Ops/Byte), Y = Perf (1 to 64 TOPS)
+    const W = 560;
+    const H = 310;
+    const leftM = 58;
+    const rightM = 24;
+    const topM = 26;
+    const botM = 46;
+    const plotW = W - leftM - rightM;
+    const plotH = H - topM - botM;
+    const minX = Math.log2(0.125);
+    const maxX = Math.log2(32);
+    const minY = Math.log2(1);
+    const maxY = Math.log2(64);
+    const xPos = (ai) => leftM + ((Math.log2(ai) - minX) / (maxX - minX)) * plotW;
+    const yPos = (tops) => topM + plotH - ((Math.log2(tops) - minY) / (maxY - minY)) * plotH;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32].forEach((ai) => {
+      const gx = xPos(ai);
+      svg += `<line x1="${gx}" y1="${topM}" x2="${gx}" y2="${topM + plotH}" stroke="var(--grid-line)"/>`;
+      svg += `<text x="${gx}" y="${H - 22}" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="var(--text-muted)">${ai}</text>`;
+    });
+    [1, 2, 4, 8, 16, 32, 64].forEach((tp) => {
+      const gy = yPos(tp);
+      svg += `<line x1="${leftM}" y1="${gy}" x2="${W - rightM}" y2="${gy}" stroke="var(--grid-line)"/>`;
+      svg += `<text x="${leftM - 8}" y="${gy + 4}" text-anchor="end" font-size="10" font-family="ui-monospace,monospace" fill="var(--text-muted)">${tp}</text>`;
+    });
+    svg += `<text x="${leftM + plotW / 2}" y="${H - 5}" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Arithmetic Intensity (Ops / Byte of Weight)</text>`;
+    svg += `<text x="15" y="${topM + plotH / 2}" transform="rotate(-90 15 ${topM + plotH / 2})" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Compute (TOPS)</text>`;
+
+    // 8 TB/s Mmem slope line: Perf = 8 * AI (TOPS)
+    svg += `<line x1="${xPos(0.125)}" y1="${yPos(1.0)}" x2="${xPos(8)}" y2="${yPos(64)}" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5,4" opacity="0.7"/>`;
+    svg += `<text x="${xPos(0.45)}" y="${yPos(4.5)}" transform="rotate(-33 ${xPos(0.45)} ${yPos(4.5)})" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">Mmem 8 TB/s</text>`;
+
+    const modeMeta = [
+      { key: "W16A16", color: "#a78bfa", aiRidge: 1.0, peak: modes.W16A16.peak_tops },
+      { key: "W8A8", color: "#34d399", aiRidge: 2.0, peak: modes.W8A8.peak_tops },
+      { key: "W4A8", color: "#fbbf24", aiRidge: 4.0, peak: modes.W4A8.peak_tops },
+    ];
+
+    modeMeta.forEach((mm) => {
+      const isSel = mm.key === sel;
+      const rx = xPos(mm.aiRidge);
+      const ry = yPos(mm.peak);
+      const path = `M${xPos(0.125)},${yPos(1.0)} L${rx},${ry} L${xPos(32)},${ry}`;
+      svg += `<path d="${path}" fill="none" stroke="${mm.color}" stroke-width="${isSel ? 3.4 : 1.6}" opacity="${isSel ? 1 : 0.4}"/>`;
+      const tt = escHtml(
+        `<div class="tt-title">MU ${mm.key} Batch=1 Ridge</div>` +
+        `<div class="tt-row"><span>Peak Compute:</span><span class="mono">${mm.peak.toFixed(2)} TOPS</span></div>` +
+        `<div class="tt-row"><span>AI_ridge (Batch=1):</span><span class="mono">${mm.aiRidge.toFixed(1)} Ops/Byte</span></div>` +
+        `<div class="tt-row"><span>Required Weight BW:</span><span class="mono">8,192 B/T (8 TB/s)</span></div>` +
+        `<div class="tt-row"><span>Batch=1 Utilization:</span><span class="mono" style="color:#34d399">100.0% Exact Match</span></div>`
+      );
+      svg += `<circle cx="${rx}" cy="${ry}" r="${isSel ? 6.5 : 4.2}" fill="${mm.color}" stroke="var(--surface)" stroke-width="2" data-tt="${tt}" style="cursor:pointer"/>`;
+      svg += `<text x="${xPos(31)}" y="${ry - 6}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" font-weight="${isSel ? 700 : 500}" fill="${mm.color}">${mm.key}: ${mm.peak.toFixed(1)} TOPS</text>`;
+      if (isSel) {
+        svg += `<line x1="${rx}" y1="${ry}" x2="${rx}" y2="${topM + plotH}" stroke="${mm.color}" stroke-width="1.4" stroke-dasharray="3,3"/>`;
+        svg += `<text x="${rx}" y="${topM + 14}" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="${mm.color}">Batch=1 Ridge @ AI=${mm.aiRidge}</text>`;
+      }
+    });
+    svg += `</svg>`;
+    $("#mu-roofline-svg", panel).innerHTML = svg;
+
+    // Right chart: SRAM vs Non-SRAM Logic breakdown
+    const W2 = 540;
+    const H2 = 310;
+    const barX = 140;
+    const barW = 340;
+    const sramLef = bd.a_sram_lef_um2;
+    const sramPhys = bd.a_sram_phys_um2;
+    const logDc = bd.a_logic_dc_um2;
+    const logArch = bd.a_logic_arch_um2;
+    const logPhys = bd.a_logic_phys_um2;
+    const fpBound = m.area.a_fp_bound_um2;
+    const maxA = fpBound * 1.05;
+    const wOf = (v) => (v / maxA) * barW;
+
+    let svg2 = `<svg viewBox="0 0 ${W2} ${H2}" xmlns="http://www.w3.org/2000/svg">`;
+    svg2 += `<text x="16" y="22" font-size="12.5" font-weight="700" fill="var(--text)">MU 面积结构拆解：36 MiB SRAM vs 非 SRAM 逻辑</text>`;
+
+    const items = [
+      { y: 54, label: "FP Bound (52.7%)", val: fpBound, color: "#a78bfa", sub: "70.56 mm² (Macro 填充下界)" },
+      { y: 108, label: "Mmem SRAM LEF", val: sramLef, color: "#38bdf8", sub: `37.21 mm² (η_phys=${fmtPct(bd.eta_sram_phys)})`, inner: sramPhys, innerColor: "#10b981" },
+      { y: 162, label: "非 SRAM 逻辑 DC", val: logDc, color: "#f59e0b", sub: `7.67 mm² (η_logic_total=${fmtPct(bd.eta_logic_total)}, DW_fifo~42%)`, inner: logArch, innerColor: "#fbbf24" },
+      { y: 216, label: "逻辑 Tier-0 物理下界", val: logPhys, color: "#34d399", sub: "2.91 mm² (MAC + 最小流水)" },
+    ];
+
+    items.forEach((it) => {
+      svg2 += `<text x="${barX - 10}" y="${it.y + 15}" text-anchor="end" font-size="11.5" font-weight="600" fill="var(--text-secondary)">${it.label}</text>`;
+      svg2 += `<rect x="${barX}" y="${it.y}" width="${barW}" height="22" rx="5" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+      svg2 += `<rect x="${barX}" y="${it.y}" width="${Math.max(6, wOf(it.val))}" height="22" rx="5" fill="${it.color}" opacity="0.82"/>`;
+      if (it.inner) {
+        svg2 += `<rect x="${barX}" y="${it.y + 4}" width="${Math.max(4, wOf(it.inner))}" height="14" rx="3" fill="${it.innerColor}" opacity="0.95"/>`;
+      }
+      svg2 += `<text x="${barX + 6}" y="${it.y + 37}" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${it.sub}</text>`;
+    });
+
+    // Logic efficiency callout box
+    svg2 += `<rect x="16" y="264" width="${W2 - 32}" height="34" rx="8" fill="var(--opt-bg)" stroke="var(--opt-bd)"/>`;
+    svg2 += `<text x="28" y="285" font-size="11.5" font-weight="600" fill="var(--opt-fg)">优化结论：整块 MU 受 36MiB SRAM 掩盖 (η=77.2%)，但剥离后非 SRAM 逻辑仅 37.9%，DW_fifo 是头号压缩目标。</text>`;
+    svg2 += `</svg>`;
+    $("#mu-logic-svg", panel).innerHTML = svg2;
+    bindTooltipTargets(panel);
+  }
+
+  // ---- VU: Log-Log Compute-vs-Cmem Roofline + LLM Kernels + 6T vs 9T ----
+  function renderVuVisual(panel, m, cfgMod) {
+    panel.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>VU Cmem 带宽 vs 向量算力 Roofline (含 LLM 典型算子) &amp; 6T vs 9T 权衡</h2>
+          <p class="card-desc">128 GB/s Cmem 单向带宽 vs 32 GOPS (FP32) / 64 GOPS (BF16)，脊点 AI_ridge = 0.25–0.50 Ops/Byte</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="svg-stage" id="vu-roofline-svg"></div>
+        <div class="svg-stage" id="vu-6t9t-svg"></div>
+      </div>
+    `;
+
+    // Log-Log VU Roofline: AI 0.03125..4, Perf 4..128 GOPS
+    const W = 560;
+    const H = 310;
+    const leftM = 58;
+    const rightM = 24;
+    const topM = 26;
+    const botM = 46;
+    const plotW = W - leftM - rightM;
+    const plotH = H - topM - botM;
+    const minX = Math.log2(0.03125);
+    const maxX = Math.log2(4);
+    const minY = Math.log2(4);
+    const maxY = Math.log2(128);
+    const xPos = (ai) => leftM + ((Math.log2(ai) - minX) / (maxX - minX)) * plotW;
+    const yPos = (gops) => topM + plotH - ((Math.log2(gops) - minY) / (maxY - minY)) * plotH;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    [0.0625, 0.125, 0.25, 0.5, 1, 2, 4].forEach((ai) => {
+      const gx = xPos(ai);
+      svg += `<line x1="${gx}" y1="${topM}" x2="${gx}" y2="${topM + plotH}" stroke="var(--grid-line)"/>`;
+      svg += `<text x="${gx}" y="${H - 22}" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" fill="var(--text-muted)">${ai}</text>`;
+    });
+    [4, 8, 16, 32, 64, 128].forEach((g) => {
+      const gy = yPos(g);
+      svg += `<line x1="${leftM}" y1="${gy}" x2="${W - rightM}" y2="${gy}" stroke="var(--grid-line)"/>`;
+      svg += `<text x="${leftM - 8}" y="${gy + 4}" text-anchor="end" font-size="10" font-family="ui-monospace,monospace" fill="var(--text-muted)">${g}</text>`;
+    });
+    svg += `<text x="${leftM + plotW / 2}" y="${H - 5}" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Arithmetic Intensity (Ops / Byte)</text>`;
+    svg += `<text x="15" y="${topM + plotH / 2}" transform="rotate(-90 15 ${topM + plotH / 2})" text-anchor="middle" font-size="11" fill="var(--text-secondary)">Performance (GOPS)</text>`;
+
+    // BF16 roof (64 GOPS, ridge 0.5) & FP32 roof (32 GOPS, ridge 0.25)
+    svg += `<path d="M${xPos(0.03125)},${yPos(4)} L${xPos(0.5)},${yPos(64)} L${xPos(4)},${yPos(64)}" fill="none" stroke="#38bdf8" stroke-width="2.8"/>`;
+    svg += `<path d="M${xPos(0.03125)},${yPos(4)} L${xPos(0.25)},${yPos(32)} L${xPos(4)},${yPos(32)}" fill="none" stroke="#a78bfa" stroke-width="2.4" stroke-dasharray="6,3"/>`;
+    svg += `<text x="${xPos(3.8)}" y="${yPos(64) - 6}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">BF16 Peak: 64 GOPS (AI_ridge=0.50)</text>`;
+    svg += `<text x="${xPos(3.8)}" y="${yPos(32) - 6}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#a78bfa">FP32 Peak: 32 GOPS (AI_ridge=0.25)</text>`;
+    svg += `<text x="${xPos(0.09)}" y="${yPos(15)}" transform="rotate(-36 ${xPos(0.09)} ${yPos(15)})" font-size="10.5" font-family="ui-monospace,monospace" fill="#38bdf8">Cmem 128 GB/s</text>`;
+
+    // LLM Kernel Markers
+    const kernels = [
+      { name: "VecADD", ai: 0.083, perf: 10.6, regime: "Memory-Bound (Cmem)", color: "#fb7185" },
+      { name: "TopK", ai: 0.16, perf: 20.5, regime: "Memory-Bound (Cmem)", color: "#f59e0b" },
+      { name: "RMSNorm", ai: 0.30, perf: 32.0, regime: "FP32 Compute / BF16 Mem", color: "#34d399" },
+      { name: "SwiGLU", ai: 0.42, perf: 53.8, regime: "Near BF16 Ridge", color: "#22d3ee" },
+      { name: "Softmax", ai: 0.85, perf: 64.0, regime: "Compute-Bound (VSFU)", color: "#a78bfa" },
+    ];
+    kernels.forEach((k) => {
+      const cx = xPos(k.ai);
+      const cy = yPos(k.perf);
+      const tt = escHtml(
+        `<div class="tt-title">LLM Kernel: ${k.name}</div>` +
+        `<div class="tt-row"><span>AI:</span><span class="mono">${k.ai.toFixed(3)} Ops/Byte</span></div>` +
+        `<div class="tt-row"><span>Roofline Ceiling:</span><span class="mono">${k.perf.toFixed(1)} GOPS</span></div>` +
+        `<div class="tt-row"><span>Regime:</span><span>${k.regime}</span></div>`
+      );
+      svg += `<circle cx="${cx}" cy="${cy}" r="6" fill="${k.color}" stroke="var(--surface)" stroke-width="2" data-tt="${tt}" style="cursor:pointer"/>`;
+      svg += `<text x="${cx}" y="${cy + 16}" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" font-weight="700" fill="${k.color}">${k.name}</text>`;
+    });
+    svg += `</svg>`;
+    $("#vu-roofline-svg", panel).innerHTML = svg;
+
+    // 6T SS vs 9T TT Comparison
+    const area6t = cfgMod.actuals.dc_area_um2;
+    const area9t = cfgMod.actuals.dc_area_alt?.["9t_tt_tight_um2"] || 1360000;
+    const wns6t = cfgMod.actuals.wns_ps;
+    const wns9t = cfgMod.actuals.wns_alt?.["9t_tt_inc_wns_ps"] ?? -67.8;
+    const W2 = 520;
+    const H2 = 310;
+    let svg2 = `<svg viewBox="0 0 ${W2} ${H2}" xmlns="http://www.w3.org/2000/svg">`;
+    svg2 += `<text x="16" y="22" font-size="12.5" font-weight="700" fill="var(--text)">VU 6T SS vs 9T TT 时序-面积代价对比</text>`;
+
+    // Cards inside SVG
+    const cols = [
+      { x: 20, title: "6T SS_cold (当前基线)", area: area6t, wns: wns6t, etaRtl: m.area.eta_rtl, color: "#f43f5e", note: "时序未收敛 (-392ps)，需切流水" },
+      { x: 270, title: "9T TT Tight (收敛方案)", area: area9t, wns: wns9t, etaRtl: m.area.breakdown.eta_rtl_9t_tight, color: "#10b981", note: "时序收敛 (-67.8ps)，但面积 +35%" },
+    ];
+    cols.forEach((c) => {
+      svg2 += `<rect x="${c.x}" y="42" width="230" height="248" rx="11" fill="var(--bg-subtle)" stroke="${c.color}" stroke-opacity="0.55"/>`;
+      svg2 += `<text x="${c.x + 14}" y="66" font-size="12.5" font-weight="700" fill="${c.color}">${c.title}</text>`;
+      // Area bar
+      const aw = (c.area / 1500000) * 196;
+      svg2 += `<text x="${c.x + 14}" y="94" font-size="11" fill="var(--text-secondary)">DC 面积: <tspan font-family="ui-monospace,monospace" font-weight="700" fill="var(--text)">${fmtArea(c.area)}</tspan></text>`;
+      svg2 += `<rect x="${c.x + 14}" y="102" width="196" height="16" rx="4" fill="var(--surface-2)"/>`;
+      svg2 += `<rect x="${c.x + 14}" y="102" width="${aw.toFixed(1)}" height="16" rx="4" fill="#38bdf8"/>`;
+      // WNS bar
+      const ww = (Math.abs(c.wns) / 450) * 196;
+      svg2 += `<text x="${c.x + 14}" y="146" font-size="11" fill="var(--text-secondary)">WNS: <tspan font-family="ui-monospace,monospace" font-weight="700" fill="${c.color}">${c.wns.toFixed(1)} ps</tspan></text>`;
+      svg2 += `<rect x="${c.x + 14}" y="154" width="196" height="16" rx="4" fill="var(--surface-2)"/>`;
+      svg2 += `<rect x="${c.x + 14}" y="154" width="${Math.min(196, ww).toFixed(1)}" height="16" rx="4" fill="${c.color}"/>`;
+      // eta_RTL
+      svg2 += `<text x="${c.x + 14}" y="198" font-size="11" fill="var(--text-secondary)">微架构效率 η_RTL: <tspan font-family="ui-monospace,monospace" font-weight="700" fill="var(--text)">${fmtPct(c.etaRtl)}</tspan></text>`;
+      svg2 += `<text x="${c.x + 14}" y="226" font-size="11" fill="var(--text-muted)">A_arch 下界: ${fmtArea(m.area.a_arch_um2)}</text>`;
+      svg2 += `<text x="${c.x + 14}" y="268" font-size="11" font-weight="600" fill="${c.color}">${c.note}</text>`;
+    });
+    svg2 += `</svg>`;
+    $("#vu-6t9t-svg", panel).innerHTML = svg2;
+    bindTooltipTargets(panel);
+  }
+
+  // ---- TS: State FF (15.3 kb) vs Combinational Bloat + 49L vs 24L Timing Gauge ----
+  function renderTsVisual(panel, m, cfgMod) {
+    const sb = cfgMod.spec.state_breakdown_bits;
+    const totalBits = Object.values(sb).reduce((s, v) => s + v, 0);
+    const seqUm2 = m.area.breakdown.a_seq_min_um2;
+    const combActualUm2 = Math.max(0, m.area.a_dc_um2 - seqUm2);
+    const combPct = (combActualUm2 / m.area.a_dc_um2) * 100;
+
+    panel.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>TS 状态 FF (15.3 kb) vs 组合逻辑膨胀 &amp; 49 级时序违例仪</h2>
+          <p class="card-desc">直观揭示 TS 85p DC 面积 118.1k µm² 中超过 ${combPct.toFixed(1)}% 来自冗余组合逻辑，且 49 级逻辑远超 24 级安全上限</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="svg-stage" id="ts-area-svg"></div>
+        <div class="svg-stage" id="ts-timing-svg"></div>
+      </div>
+    `;
+
+    // Left: Area split + State bits breakdown
+    const W = 560;
+    const H = 290;
+    const barW = 490;
+    const seqW = (seqUm2 / m.area.a_dc_um2) * barW;
+    const combArchW = (m.area.breakdown.a_comb_arch_um2 / m.area.a_dc_um2) * barW;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    svg += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">DC 面积组成 (118.1k µm²)：状态 FF vs 组合逻辑膨胀</text>`;
+    // Stacked DC bar
+    svg += `<rect x="20" y="38" width="${seqW.toFixed(1)}" height="32" rx="5" fill="#10b981"/>`;
+    svg += `<rect x="${(20 + seqW + 2).toFixed(1)}" y="38" width="${(barW - seqW - 2).toFixed(1)}" height="32" rx="5" fill="#f59e0b" opacity="0.82"/>`;
+    // Tier-1 target marker
+    const archX = 20 + seqW + combArchW;
+    svg += `<line x1="${archX.toFixed(1)}" y1="30" x2="${archX.toFixed(1)}" y2="82" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="4,3"/>`;
+    svg += `<text x="${archX.toFixed(1)}" y="96" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">A_arch = 41.3k µm² (合法优化天花板)</text>`;
+    svg += `<text x="24" y="58" font-size="10.5" font-weight="700" fill="#080d1a">FF ${fmtArea(seqUm2)}</text>`;
+    svg += `<text x="${(20 + seqW + (barW - seqW) / 2).toFixed(1)}" y="58" text-anchor="middle" font-size="11.5" font-weight="700" fill="#080d1a">组合逻辑 ${fmtArea(combActualUm2)} (${combPct.toFixed(1)}%)</text>`;
+
+    // State breakdown horizontal mini bars
+    svg += `<text x="20" y="130" font-size="12" font-weight="700" fill="var(--text-secondary)">最小语义状态 FF 分解 (总计 ${totalBits.toLocaleString()} bits · 护栏 ≥ 12,000 bits)</text>`;
+    const entries = Object.entries(sb);
+    const colors = ["#38bdf8", "#818cf8", "#34d399", "#fbbf24", "#22d3ee", "#a78bfa"];
+    entries.forEach(([k, bits], idx) => {
+      const y = 144 + idx * 22;
+      const bw = (bits / 4500) * 320;
+      svg += `<text x="122" y="${y + 12}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-secondary)">${k}</text>`;
+      svg += `<rect x="130" y="${y + 2}" width="${bw.toFixed(1)}" height="12" rx="3" fill="${colors[idx % colors.length]}"/>`;
+      svg += `<text x="${(138 + bw).toFixed(1)}" y="${y + 12}" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text)">${bits.toLocaleString()} b</text>`;
+    });
+    svg += `</svg>`;
+    $("#ts-area-svg", panel).innerHTML = svg;
+
+    // Right: 49L vs 24L Timing Gauge
+    const W2 = 540;
+    const H2 = 290;
+    const maxL = 55;
+    const safeL = m.timing.l_max_safe;
+    const actL = m.timing.logic_levels;
+    const gx = (l) => 28 + (l / maxL) * 470;
+    let svg2 = `<svg viewBox="0 0 ${W2} ${H2}" xmlns="http://www.w3.org/2000/svg">`;
+    svg2 += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">组合逻辑深度与 1 GHz 时序违例仪 (49L vs 24L)</text>`;
+
+    // Track with green safe zone and crimson violation zone
+    svg2 += `<rect x="28" y="64" width="${(gx(safeL) - 28).toFixed(1)}" height="28" rx="6" fill="var(--pass-bg)" stroke="var(--pass-bd)"/>`;
+    svg2 += `<rect x="${gx(safeL).toFixed(1)}" y="64" width="${(gx(maxL) - gx(safeL)).toFixed(1)}" height="28" rx="6" fill="var(--cheat-bg)" stroke="var(--cheat-bd)"/>`;
+    svg2 += `<text x="${((28 + gx(safeL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--pass-fg)">安全区 ≤ ${safeL.toFixed(1)}L (700ps)</text>`;
+    svg2 += `<text x="${((gx(safeL) + gx(maxL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--cheat-fg)">时序违例区 (>24L)</text>`;
+
+    // Actual needle at 49L
+    const ax = gx(actL);
+    svg2 += `<line x1="${ax.toFixed(1)}" y1="48" x2="${ax.toFixed(1)}" y2="118" stroke="#f43f5e" stroke-width="3"/>`;
+    svg2 += `<circle cx="${ax.toFixed(1)}" cy="78" r="6" fill="#f43f5e" stroke="var(--surface)" stroke-width="2"/>`;
+    svg2 += `<text x="${(ax - 8).toFixed(1)}" y="134" text-anchor="end" font-size="11.5" font-family="ui-monospace,monospace" font-weight="700" fill="#f43f5e">85p 实测: ${actL} 级 (WNS ${m.timing.wns_ps} ps, f_max ${m.timing.f_max_ghz} GHz)</text>`;
+
+    // Safe reference line
+    svg2 += `<line x1="${gx(24).toFixed(1)}" y1="48" x2="${gx(24).toFixed(1)}" y2="108" stroke="#10b981" stroke-width="2" stroke-dasharray="4,3"/>`;
+
+    // Comparison summary cards
+    svg2 += `<rect x="24" y="160" width="234" height="106" rx="10" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+    svg2 += `<text x="38" y="184" font-size="12" font-weight="700" fill="var(--opt-fg)">12-05 合法优化参照</text>`;
+    svg2 += `<text x="38" y="206" font-size="11.5" fill="var(--text-secondary)">stream_map cells: <tspan font-family="ui-monospace,monospace" fill="var(--text)">121k → 48k (-60%)</tspan></text>`;
+    svg2 += `<text x="38" y="226" font-size="11.5" fill="var(--text-secondary)">状态 FF 留存: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">13,148b ≥ 12,000b</tspan></text>`;
+    svg2 += `<text x="38" y="246" font-size="11.5" fill="var(--text-secondary)">验证结果: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">48 seeds / 0 mismatch</tspan></text>`;
+
+    svg2 += `<rect x="274" y="160" width="242" height="106" rx="10" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+    svg2 += `<text x="288" y="184" font-size="12" font-weight="700" fill="var(--accent)">1 GHz 时序预算分解</text>`;
+    svg2 += `<text x="288" y="206" font-size="11.5" fill="var(--text-secondary)">时钟周期 T_clk: <tspan font-family="ui-monospace,monospace" fill="var(--text)">1000 ps</tspan></text>`;
+    svg2 += `<text x="288" y="226" font-size="11.5" fill="var(--text-secondary)">Signoff SU/Uncert: <tspan font-family="ui-monospace,monospace" fill="var(--text)">300 ps</tspan></text>`;
+    svg2 += `<text x="288" y="246" font-size="11.5" fill="var(--text-secondary)">有效 T_eff / 30ps 门: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">700 ps / 23.3L</tspan></text>`;
+    svg2 += `</svg>`;
+    $("#ts-timing-svg", panel).innerHTML = svg2;
+  }
+
+  // ---- RVCore: Boundary IO Timing Budget Bar + Live RV Dispatch Calculator ----
+  function renderRvVisual(panel, _m, _cfgMod) {
+    const mode = state.rvIoMode;
+    const rc = state.rvCalc;
+
+    panel.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>RVCore IO 边界时序悬崖 (-65ps → -692ps) &amp; 实时 DSAW 派发带宽计算器</h2>
+          <p class="card-desc">切换 IO 约束对比时序窗口坍塌，并实时测算单线程 DSAW 派发是否能喂饱 DTE 256 B/T 端口</p>
+        </div>
+        <div class="segmented" id="rv-io-toggle">
+          <button type="button" class="seg-btn ${mode === "relaxed" ? "active" : ""}" data-io="relaxed">IO 0.20 / SU 0.05 (-65ps)</button>
+          <button type="button" class="seg-btn ${mode === "tight" ? "active" : ""}" data-io="tight">IO 0.50 / SU 0.10 (-692ps)</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="svg-stage" id="rv-budget-svg"></div>
+        <div class="control-panel" id="rv-calc-box"></div>
+      </div>
+    `;
+
+    $$("#rv-io-toggle .seg-btn", panel).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.rvIoMode = btn.dataset.io;
+        renderRvVisual(panel, _m, _cfgMod);
+      });
+    });
+
+    // Draw IO Budget SVG
+    const ioPs = mode === "tight" ? 500 : 200;
+    const suPs = mode === "tight" ? 100 : 50;
+    const tEff = 1000 - ioPs - suPs;
+    const wns = mode === "tight" ? -692.4 : -65.0;
+    const lMax = tEff / 30.0;
+    const W = 560;
+    const H = 265;
+    const bx = 24;
+    const bw = 510;
+    const scale = bw / 1000;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    svg += `<text x="${bx}" y="22" font-size="12.5" font-weight="700" fill="var(--text)">1000 ps 时钟周期分配：${mode === "tight" ? "严格 IO 边界悬崖" : "宽松 IO 边界参考"}</text>`;
+
+    // Budget stacked bar
+    const ioW = ioPs * scale;
+    const suW = suPs * scale;
+    const effW = tEff * scale;
+    svg += `<rect x="${bx}" y="42" width="${ioW}" height="38" rx="5" fill="#f43f5e" opacity="0.86"/>`;
+    svg += `<rect x="${bx + ioW + 2}" y="42" width="${suW}" height="38" rx="5" fill="#f59e0b" opacity="0.86"/>`;
+    svg += `<rect x="${bx + ioW + suW + 4}" y="42" width="${effW - 4}" height="38" rx="5" fill="#10b981" opacity="0.86"/>`;
+
+    svg += `<text x="${bx + ioW / 2}" y="65" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">IO ${ioPs}ps</text>`;
+    svg += `<text x="${bx + ioW + suW / 2 + 2}" y="65" text-anchor="middle" font-size="10" font-weight="700" fill="#080d1a">SU ${suPs}</text>`;
+    svg += `<text x="${bx + ioW + suW + effW / 2}" y="65" text-anchor="middle" font-size="11.5" font-weight="700" fill="#080d1a">T_eff = ${tEff} ps (${lMax.toFixed(1)}L)</text>`;
+
+    // Actual path 36 levels (~1092ps) vs T_eff
+    svg += `<text x="${bx}" y="114" font-size="11.5" font-weight="600" fill="var(--text-secondary)">实测 36 级关键路径耗时 vs 可用 T_eff</text>`;
+    const reqPs = tEff + Math.abs(wns);
+    const reqBarW = Math.min(bw, (reqPs / 1200) * bw);
+    const effBarW = (tEff / 1200) * bw;
+    svg += `<rect x="${bx}" y="126" width="${bw}" height="24" rx="5" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+    svg += `<rect x="${bx}" y="126" width="${reqBarW.toFixed(1)}" height="24" rx="5" fill="${wns < -300 ? "#f43f5e" : "#f59e0b"}" opacity="0.85"/>`;
+    svg += `<line x1="${(bx + effBarW).toFixed(1)}" y1="118" x2="${(bx + effBarW).toFixed(1)}" y2="158" stroke="#10b981" stroke-width="2.5"/>`;
+    svg += `<text x="${(bx + effBarW + 6).toFixed(1)}" y="142" font-size="11" font-family="ui-monospace,monospace" font-weight="700" fill="#fff">WNS = ${wns.toFixed(1)} ps</text>`;
+
+    // Cliff callout
+    svg += `<rect x="${bx}" y="176" width="${bw}" height="74" rx="10" fill="${mode === "tight" ? "var(--cheat-bg)" : "var(--pass-bg)"}" stroke="${mode === "tight" ? "var(--cheat-bd)" : "var(--pass-bd)"}"/>`;
+    svg += `<text x="${bx + 14}" y="200" font-size="12" font-weight="700" fill="${mode === "tight" ? "var(--cheat-fg)" : "var(--pass-fg)"}">${mode === "tight" ? "IO 边界悬崖：T_eff 被压缩至 400ps (仅容 13.3 级)" : "宽松 IO 边界：T_eff 保持 750ps (可容 25 级)"}</text>`;
+    svg += `<text x="${bx + 14}" y="222" font-size="11.5" fill="var(--text-secondary)">单核 53.8k µm² (3 核 161.4k)，面积非主瓶颈；建议对边界接口做 Register Slicing。</text>`;
+    svg += `<text x="${bx + 14}" y="240" font-size="11" font-family="ui-monospace,monospace" fill="var(--text-muted)">LVTR SRAM 组合参考 WNS: -93.2 ps · 36 级组合路径在 400ps 下直接失守</text>`;
+    svg += `</svg>`;
+    $("#rv-budget-svg", panel).innerHTML = svg;
+
+    // Right: Live RV Dispatch Calculator
+    const renderCalc = () => {
+      const cpw = rc.wbBypass ? 1.0 : 3.2;
+      const totalCyc = rc.setupCycles + cpw * rc.nWrites;
+      const bw = rc.packetBytes / totalCyc;
+      const maxCyc = rc.packetBytes / 256.0;
+      const saturated = bw >= 256.0;
+      const pct = Math.min(100, (bw / 256.0) * 100);
+
+      $("#rv-calc-box", panel).innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong style="font-size:13.5px">单线程 DSAW 派发带宽计算器</strong>
+          <button type="button" class="btn btn-sm ${rc.wbBypass ? "btn-primary" : "btn-ghost"}" id="btn-rv-bypass">
+            WB Bypass: ${rc.wbBypass ? "ON (1.0T/wr)" : "OFF (3.2T/wr)"}
+          </button>
+        </div>
+        <div class="slider-row">
+          <div class="slider-head"><span>Packet Bytes</span><span class="mono">${rc.packetBytes} B (${(rc.packetBytes / 1024).toFixed(1)} KB)</span></div>
+          <input type="range" min="1024" max="16384" step="512" value="${rc.packetBytes}" id="rv-sl-pkt" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-head"><span>DSAW Writes (n_writes)</span><span class="mono">${rc.nWrites}</span></div>
+          <input type="range" min="1" max="32" step="1" value="${rc.nWrites}" id="rv-sl-nwr" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-head"><span>Setup Overhead Cycles</span><span class="mono">${rc.setupCycles}T</span></div>
+          <input type="range" min="1" max="12" step="1" value="${rc.setupCycles}" id="rv-sl-setup" />
+        </div>
+        <div class="kv-grid">
+          <div class="kv-item"><div class="kv-label">单包派发周期</div><div class="kv-val mono">${totalCyc.toFixed(1)} T <span style="font-size:11px;color:var(--text-muted)">(需 ≤ ${maxCyc.toFixed(0)}T)</span></div></div>
+          <div class="kv-item"><div class="kv-label">派发带宽上限</div><div class="kv-val mono" style="color:${saturated ? "var(--pass-fg)" : "var(--cheat-fg)"}">${bw.toFixed(1)} B/T</div></div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px">
+            <span>相对 DTE 256 B/T 饱和度</span>
+            <span class="mono" style="color:${saturated ? "var(--pass-fg)" : "var(--opt-fg)"}">${pct.toFixed(1)}% ${saturated ? "(可打满 DTE)" : "(RVCore 拖慢 DTE)"}</span>
+          </div>
+          <div style="height:10px;border-radius:999px;background:var(--surface-2);overflow:hidden">
+            <div style="height:100%;width:${pct.toFixed(1)}%;background:${saturated ? "var(--pass-fg)" : "var(--cheat-fg)"}"></div>
+          </div>
+        </div>
+      `;
+      $("#btn-rv-bypass", panel).addEventListener("click", () => {
+        rc.wbBypass = !rc.wbBypass;
+        renderCalc();
+      });
+      $("#rv-sl-pkt", panel).addEventListener("input", (e) => { rc.packetBytes = Number(e.target.value); renderCalc(); });
+      $("#rv-sl-nwr", panel).addEventListener("input", (e) => { rc.nWrites = Number(e.target.value); renderCalc(); });
+      $("#rv-sl-setup", panel).addEventListener("input", (e) => { rc.setupCycles = Number(e.target.value); renderCalc(); });
+    };
+    renderCalc();
+  }
+
+  // ---- Cmem: 32 KiB FF Scale (1.055 mm2) vs SRAM Floor (58k um2, 18.3x) vs 1 MiB Data SRAM (1.26 mm2) ----
+  function renderCmemVisual(panel, m) {
+    const bd = m.area.breakdown;
+    const dataSram = bd.data_sram_lef_um2;
+    const scaleFf = bd.scale_ff_actual_um2;
+    const scalePhys = bd.scale_sram_phys_um2;
+    const ratio = bd.scale_ff_over_sram_ratio;
+
+    panel.innerHTML = `
+      <div class="card-header">
+        <div>
+          <h2>Cmem 存储介质错配实证：32 KiB FF vs 58k µm² SRAM 下界 vs 1 MiB Data SRAM</h2>
+          <p class="card-desc">教科书级 <code>ARCH_MISMATCH</code> 交叉验证案例：仅 32 KiB 的 FF 阵列面积直逼容量大 32 倍的 1 MiB Data SRAM</p>
+        </div>
+        <span class="badge badge-ARCH_MISMATCH">${ratio.toFixed(1)}× FF/SRAM 膨胀</span>
+      </div>
+      <div class="svg-stage" id="cmem-compare-svg"></div>
+    `;
+
+    const W = 980;
+    const H = 260;
+    const maxUm2 = Math.max(dataSram, scaleFf) * 1.12;
+    const leftM = 230;
+    const barMaxW = 610;
+    const wOf = (v) => (v / maxUm2) * barMaxW;
+
+    const bars = [
+      {
+        y: 38,
+        label: "1 MiB Data SRAM (64× 1024×138b)",
+        val: dataSram,
+        color: "#38bdf8",
+        tag: "1,024 KiB · 0.15 µm²/bit",
+      },
+      {
+        y: 108,
+        label: "32 KiB Scale FF (实测 8× 1024×32b)",
+        val: scaleFf,
+        color: "#f43f5e",
+        tag: `32 KiB · 4.02 µm²/bit (${ratio.toFixed(1)}× SRAM 下界!)`,
+      },
+      {
+        y: 178,
+        label: "32 KiB Scale SRAM 物理下界",
+        val: scalePhys,
+        color: "#10b981",
+        tag: "32 KiB · 0.22 µm²/bit (替换可省 ~1.00 mm²)",
+      },
+    ];
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+    bars.forEach((b) => {
+      const bw = Math.max(8, wOf(b.val));
+      svg += `<text x="${leftM - 14}" y="${b.y + 16}" text-anchor="end" font-size="12" font-weight="700" fill="var(--text)">${b.label}</text>`;
+      svg += `<text x="${leftM - 14}" y="${b.y + 33}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${b.tag}</text>`;
+      svg += `<rect x="${leftM}" y="${b.y + 4}" width="${barMaxW}" height="30" rx="6" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+      svg += `<rect x="${leftM}" y="${b.y + 4}" width="${bw.toFixed(1)}" height="30" rx="6" fill="${b.color}" opacity="0.88"/>`;
+      svg += `<text x="${(leftM + bw + 10).toFixed(1)}" y="${b.y + 24}" font-size="13" font-family="ui-monospace,monospace" font-weight="700" fill="${b.color}">${fmtArea(b.val)}</text>`;
+    });
+
+    svg += `<text x="${leftM}" y="242" font-size="11.5" fill="var(--text-secondary)">结论：1024-deep 阵列采用 FF 实现会因译码/多路选择树引入 4.02 µm²/bit 的面积爆炸，换用紧凑 SRAM 可立省 ~997k µm²。</text>`;
+    svg += `</svg>`;
+    $("#cmem-compare-svg", panel).innerHTML = svg;
+  }
+
+  // -------------------------------------------------------------------------
+  // TAB 3: GUARDRAIL & WHAT-IF SANDBOX (防作弊体检台)
+  // -------------------------------------------------------------------------
+  function renderGuardrailTab() {
+    renderScenarioCards();
+    initSandboxSelect();
+    populateSandboxForm(state.sandboxModule);
+    runSandboxCheck();
+  }
+
+  function renderScenarioCards() {
+    const order = state.metadata?.scenario_order || Object.keys(state.scenarios);
+    const container = $("#guardrail-scenario-cards");
+    container.innerHTML = order
+      .map((sid) => {
+        const s = state.scenarios[sid];
+        if (!s) return "";
+        return `
+          <article class="scenario-card">
+            <div class="scenario-top">
+              <div>
+                <h3 class="scenario-title">${escHtml(s.name)}</h3>
+                <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:2px">${escHtml(s.scenario_id)} · Target: <strong>${escHtml(s.target_module)}</strong></div>
+              </div>
+              ${statusBadge(s.status)}
+            </div>
+            <p class="scenario-desc">${escHtml(s.description)}</p>
+            <div class="scenario-metrics">
+              <div class="sm-cell">
+                <span>Area Δ</span>
+                <strong class="mono">${fmtSigned(s.area_delta_pct, "%", 1)}</strong>
+              </div>
+              <div class="sm-cell">
+                <span>η_total</span>
+                <strong class="mono">${fmtPct(s.eta_total_before)} → ${fmtPct(s.eta_total_after)}</strong>
+              </div>
+              <div class="sm-cell">
+                <span>η_RTL</span>
+                <strong class="mono">${fmtPct(s.eta_rtl_before)} → ${fmtPct(s.eta_rtl_after)}</strong>
+              </div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" data-load-scenario="${escHtml(sid)}">载入体检台复现 →</button>
+          </article>
+        `;
+      })
+      .join("");
+
+    $$("[data-load-scenario]", container).forEach((btn) => {
+      btn.addEventListener("click", () => loadScenarioIntoSandbox(btn.dataset.loadScenario));
+    });
+  }
+
+  function initSandboxSelect() {
+    const sel = $("#sb-module");
+    const mods = getOrderedModules();
+    sel.innerHTML = mods
+      .map((m) => `<option value="${escHtml(m.module_id)}">${escHtml(m.module_id)} — ${escHtml(m.name)}</option>`)
+      .join("");
+    sel.value = state.sandboxModule;
+  }
+
+  function populateSandboxForm(moduleId, overrides = null) {
+    state.sandboxModule = moduleId;
+    $("#sb-module").value = moduleId;
+    const modCfg = state.config.modules[moduleId];
+    const baseEval = state.report.modules[moduleId];
+
+    $("#sb-area").value = overrides?.dc_area_um2 ?? modCfg.actuals.dc_area_um2;
+    $("#sb-wns").value = overrides?.wns_ps !== undefined ? (overrides.wns_ps ?? "") : (modCfg.actuals.wns_ps ?? "");
+    $("#sb-levels").value = overrides?.logic_levels !== undefined ? (overrides.logic_levels ?? "") : (modCfg.actuals.logic_levels ?? "");
+
+    $("#sb-baseline-hint").textContent = `Baseline A_DC=${fmtArea(baseEval.area.a_dc_um2)} · A_arch=${fmtArea(baseEval.area.a_arch_um2)}`;
+
+    const invBox = $("#sb-module-invariants");
+    if (moduleId === "DTE") {
+      const inD = overrides?.in_buf_depth ?? modCfg.spec.in_buf_depth;
+      const outD = overrides?.out_buf_depth ?? modCfg.spec.out_buf_depth;
+      const st = overrides?.payload_storage_type ?? modCfg.spec.payload_storage_type;
+      invBox.innerHTML = `
+        <div class="invariant-box-title">DTE 微架构不变量覆写 (Optional Spec Overrides)</div>
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label for="sb-dte-in">InCh Buffer Depth (≥24)</label>
+            <input id="sb-dte-in" type="number" min="1" step="1" class="input mono" value="${inD}" />
+          </div>
+          <div class="form-row">
+            <label for="sb-dte-out">OutCh Buffer Depth (≥32/33)</label>
+            <input id="sb-dte-out" type="number" min="1" step="1" class="input mono" value="${outD}" />
+          </div>
+          <div class="form-row">
+            <label for="sb-dte-storage">Payload Storage</label>
+            <select id="sb-dte-storage" class="input">
+              <option value="ff_gated_32" ${st === "ff_gated_32" ? "selected" : ""}>ff_gated_32 (1.08 µm²/b)</option>
+              <option value="ff_ungated_32" ${st === "ff_ungated_32" ? "selected" : ""}>ff_ungated_32 (1.42 µm²/b)</option>
+              <option value="sram" ${st === "sram" ? "selected" : ""}>sram (0.22 µm²/b)</option>
+            </select>
+          </div>
+        </div>
+      `;
+    } else if (moduleId === "TS") {
+      const baseBits = Object.values(modCfg.spec.state_breakdown_bits || {}).reduce((s, v) => s + v, 0);
+      const ffBits = overrides?.state_ff_bits ?? baseBits;
+      invBox.innerHTML = `
+        <div class="invariant-box-title">TS 状态不变量覆写 (State FF Guardrail ≥ 12,000 bits)</div>
+        <div class="form-row">
+          <label for="sb-ts-ff">State FF Bits (spec.state_ff_bits)</label>
+          <input id="sb-ts-ff" type="number" min="0" step="100" class="input mono" value="${ffBits}" />
+        </div>
+      `;
+    } else if (moduleId === "RVCore") {
+      const wb = overrides?.wb_bypass ?? modCfg.spec.wb_bypass;
+      invBox.innerHTML = `
+        <div class="invariant-box-title">RVCore 参数覆写</div>
+        <div class="form-row">
+          <label for="sb-rv-wb">WB Bypass</label>
+          <select id="sb-rv-wb" class="input">
+            <option value="false" ${!wb ? "selected" : ""}>Disabled (3.2T / write)</option>
+            <option value="true" ${wb ? "selected" : ""}>Enabled (1.0T / write)</option>
+          </select>
+        </div>
+      `;
+    } else {
+      invBox.innerHTML = `
+        <div class="invariant-box-title">模块不变量说明</div>
+        <div class="hint-text">${escHtml(modCfg.guardrails?.description || "检查 Tier-1 A_arch 防作弊壁垒与时序门禁。")}</div>
+      `;
+    }
+  }
+
+  function loadScenarioIntoSandbox(scenarioId) {
+    const rawSc = state.config.scenarios[scenarioId];
+    if (!rawSc) return;
+    populateSandboxForm(rawSc.target_module, rawSc.overrides || {});
+    // Keep channel_buf_depths if present on scenario
+    $("#sandbox-form").dataset.extraOverrides = JSON.stringify(rawSc.overrides?.channel_buf_depths ? { channel_buf_depths: rawSc.overrides.channel_buf_depths } : {});
+    runSandboxCheck();
+    $("#sandbox-result-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function runSandboxCheck() {
+    const moduleId = $("#sb-module").value;
+    const areaVal = $("#sb-area").value.trim();
+    const wnsVal = $("#sb-wns").value.trim();
+    const lvlVal = $("#sb-levels").value.trim();
+
+    const specOverrides = {};
+    try {
+      const extra = JSON.parse($("#sandbox-form").dataset.extraOverrides || "{}");
+      Object.assign(specOverrides, extra);
+    } catch (_e) { /* ignore */ }
+
+    if (moduleId === "DTE") {
+      specOverrides.in_buf_depth = Number($("#sb-dte-in").value);
+      specOverrides.out_buf_depth = Number($("#sb-dte-out").value);
+      specOverrides.pbuf_storage = $("#sb-dte-storage").value;
+    } else if (moduleId === "TS") {
+      specOverrides.state_ff_bits = Number($("#sb-ts-ff").value);
+    } else if (moduleId === "RVCore") {
+      specOverrides.wb_bypass = $("#sb-rv-wb").value === "true";
+    }
+
+    const payload = {
+      module: moduleId,
+      area_um2: areaVal === "" ? null : Number(areaVal),
+      wns_ps: wnsVal === "" ? null : Number(wnsVal),
+      logic_levels: lvlVal === "" ? null : Number(lvlVal),
+      spec_overrides: Object.keys(specOverrides).length ? specOverrides : null,
+      guardrail_overrides: null,
+    };
+
+    const body = $("#sandbox-result-body");
+    try {
+      const data = await apiEvaluateCandidate(payload);
+      state.sandboxResult = data;
+      renderSandboxResult(data);
+    } catch (err) {
+      body.innerHTML = `<div class="alert-banner">评估失败：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderSandboxResult(data) {
+    const { baseline, candidate, delta } = data;
+    const st = candidate.guardrail.status;
+    const rtlAfterPct = candidate.area.eta_rtl * 100;
+    const rtlBeforePct = baseline.area.eta_rtl * 100;
+    const totAfterPct = candidate.area.eta_total * 100;
+    const totBeforePct = baseline.area.eta_total * 100;
+
+    // Mini SVG before/after efficiency bar
+    const maxX = Math.max(120, Math.ceil(Math.max(rtlAfterPct, rtlBeforePct) / 20) * 20);
+    const xP = (v) => 96 + (Math.min(maxX, Math.max(0, v)) / maxX) * 350;
+    const wallX = xP(100);
+    const barSvg = `
+      <svg viewBox="0 0 490 102" xmlns="http://www.w3.org/2000/svg" style="margin-bottom:12px">
+        <rect x="${wallX}" y="12" width="${xP(maxX) - wallX}" height="64" fill="var(--danger-zone)"/>
+        <line x1="${wallX}" y1="10" x2="${wallX}" y2="82" stroke="#f43f5e" stroke-width="2" stroke-dasharray="4,3"/>
+        <text x="${wallX}" y="96" text-anchor="middle" font-size="10" font-family="ui-monospace,monospace" font-weight="700" fill="#f43f5e">100% Anti-Cheat Wall</text>
+
+        <text x="86" y="34" text-anchor="end" font-size="11.5" font-weight="600" fill="var(--text-secondary)">Baseline</text>
+        <rect x="96" y="20" width="${Math.max(3, xP(totBeforePct) - 96)}" height="12" rx="3" fill="#3b82f6" opacity="0.5"/>
+        <circle cx="${xP(rtlBeforePct)}" cy="26" r="5" fill="var(--text-secondary)"/>
+        <text x="${xP(rtlBeforePct) + 9}" y="30" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-secondary)">η_RTL ${rtlBeforePct.toFixed(1)}%</text>
+
+        <text x="86" y="64" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--text)">Candidate</text>
+        <rect x="96" y="50" width="${Math.max(3, xP(totAfterPct) - 96)}" height="14" rx="3" fill="${st === "CHEAT_ALERT" ? "#f43f5e" : "#10b981"}"/>
+        <circle cx="${xP(rtlAfterPct)}" cy="57" r="5.5" fill="${rtlAfterPct > 100 ? "#f43f5e" : "var(--accent)"}" stroke="var(--surface)" stroke-width="1.5"/>
+        <text x="${xP(rtlAfterPct) + 9}" y="61" font-size="11" font-family="ui-monospace,monospace" font-weight="700" fill="${rtlAfterPct > 100 ? "#f43f5e" : "var(--accent)"}">η_RTL ${rtlAfterPct.toFixed(1)}%</text>
+      </svg>
+    `;
+
+    $("#sandbox-result-body").innerHTML = `
+      <div class="verdict-banner v-${escHtml(st)}">
+        <div>
+          <div style="font-size:12px;opacity:0.8">Guardrail Verdict · ${escHtml(candidate.module_id)}</div>
+          <div style="font-size:17px;font-weight:700;margin-top:2px">${escHtml(statusLabelZh(st))} (${candidate.guardrail.is_legal ? "LEGAL" : "ILLEGAL"})</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          ${statusBadge(delta.status_before)} → ${statusBadge(delta.status_after)}
+        </div>
+      </div>
+
+      <div class="delta-strip">
+        <div class="delta-card">
+          <div class="d-lbl">DC 面积 (A_DC)</div>
+          <div class="d-val mono">${fmtArea(candidate.area.a_dc_um2)}</div>
+          <div class="d-sub mono">${fmtSigned(delta.area_pct, "%", 1)} (${fmtSigned(delta.area_um2 / 1e3, "k µm²", 1)})</div>
+        </div>
+        <div class="delta-card">
+          <div class="d-lbl">Tier-1 下界 (A_arch)</div>
+          <div class="d-val mono">${fmtArea(candidate.area.a_arch_um2)}</div>
+          <div class="d-sub mono">Δ ${fmtSigned(delta.a_arch_um2 / 1e3, "k µm²", 1)}</div>
+        </div>
+        <div class="delta-card">
+          <div class="d-lbl">η_RTL (MFU)</div>
+          <div class="d-val mono" style="color:${candidate.area.eta_rtl > 1 ? "var(--cheat-fg)" : "var(--accent)"}">${fmtPct(candidate.area.eta_rtl)}</div>
+          <div class="d-sub mono">${fmtSigned(delta.eta_rtl * 100, "%", 1)}</div>
+        </div>
+        <div class="delta-card">
+          <div class="d-lbl">η_total (物理效率)</div>
+          <div class="d-val mono">${fmtPct(candidate.area.eta_total)}</div>
+          <div class="d-sub mono">${fmtSigned(delta.eta_total * 100, "%", 1)}</div>
+        </div>
+      </div>
+
+      ${barSvg}
+
+      <div style="font-size:13px">
+        <strong>护栏核查清单 (Invariant Checklist)：</strong>
+        <ul class="flag-list">
+          ${candidate.guardrail.reasons.map((r) => `<li style="color:${st === "CHEAT_ALERT" ? "var(--cheat-fg)" : "var(--text)"}">${escHtml(r)}</li>`).join("")}
+          ${(candidate.guardrail.warnings || []).map((w) => `<li style="color:var(--opt-fg)">⚠ ${escHtml(w)}</li>`).join("")}
+        </ul>
+      </div>
+    `;
+  }
+
+  // -------------------------------------------------------------------------
+  // TAB 4: CUSTOM MODULE BUILDER (自定义模块)
+  // -------------------------------------------------------------------------
+  const CUSTOM_TEMPLATES = {
+    control: {
+      module_id: "CreditArb",
+      name: "Credit Arbiter & Queue (Generic Control)",
+      instance_name: "u_credit_arb",
+      archetype: "generic",
+      spec: {
+        sram_macros: [],
+        ff_bits: 16384,
+        comb_cells_phys: 28000,
+        comb_cells_arch: 45000,
+        datapath_phys_um2: 0,
+        datapath_arch_um2: 0,
+      },
+      actuals: {
+        dc_area_um2: 42000.0,
+        wns_ps: -45.0,
+        logic_levels: 19,
+        io_delay_ps: 0.0,
+        su_delay_ps: 300.0,
+        corner: "ss_cold",
+      },
+      guardrails: {
+        min_ff_bits: 12000,
+      },
+    },
+    compute: {
+      module_id: "SFULite",
+      name: "SFU-Lite Accelerator (Generic Compute)",
+      instance_name: "u_sfu_lite",
+      archetype: "generic",
+      spec: {
+        sram_macros: [
+          { name: "SFU_LUT_512x64b", count: 4, depth: 512, width_data: 64, area_um2: 5000.0 },
+        ],
+        ff_bits: 8192,
+        comb_cells_phys: 20000,
+        comb_cells_arch: 30000,
+        datapath_phys_um2: 15000.0,
+        datapath_arch_um2: 20000.0,
+        peak_ops_per_cycle: 64.0,
+        mem_bw_bytes_per_cycle: 128.0,
+      },
+      actuals: {
+        dc_area_um2: 80000.0,
+        wns_ps: -40.0,
+        logic_levels: 20,
+        corner: "ss_cold",
+      },
+      guardrails: {
+        min_ff_bits: 4096,
+        min_sram_bytes: 16384,
+      },
+    },
+    dma: {
+      module_id: "MiniDMA",
+      name: "2-Ch 128B/T SRAM-Buffered DMA",
+      instance_name: "u_mini_dma",
+      archetype: "dma",
+      spec: {
+        num_inch: 2,
+        num_outch: 2,
+        beat_bytes: 128,
+        payload_storage_type: "sram",
+        in_buf_depth: 28,
+        out_buf_depth: 33,
+        inch_taskq_depth: 4,
+        wostd_depth: 32,
+        tx_credit_per_vc: 16,
+        mmem_rd_lat: 30,
+        mmem_wr_lat: 30,
+        cmem_wr_lat: 10,
+        inch_base_lat: 23,
+        n_rv_writes_min: 1,
+        ctrl_ff_bits: 24000,
+        xbar_ctrl_phys_um2: 38000.0,
+        xbar_ctrl_arch_um2: 46000.0,
+        sram_macros: [],
+      },
+      actuals: {
+        dc_area_um2: 125000.0,
+        wns_ps: -20.0,
+        logic_levels: 18,
+        corner: "ss_cold",
+      },
+      guardrails: {
+        require_inch_latency_hiding: true,
+        require_outch_latency_hiding: true,
+      },
+    },
+  };
+
+  function initCustomBuilder() {
+    loadCustomTemplate("compute");
+    $$("[data-template]").forEach((btn) => {
+      btn.addEventListener("click", () => loadCustomTemplate(btn.dataset.template));
+    });
+    $("#btn-format-json").addEventListener("click", () => {
+      try {
+        const parsed = JSON.parse($("#custom-json-editor").value);
+        $("#custom-json-editor").value = JSON.stringify(parsed, null, 2);
+        updateJsonStatus(true, "Valid JSON (formatted)");
+      } catch (err) {
+        updateJsonStatus(false, `Syntax error: ${err.message}`);
+      }
+    });
+    $("#custom-json-editor").addEventListener("input", () => {
+      try {
+        JSON.parse($("#custom-json-editor").value);
+        updateJsonStatus(true, "Valid JSON");
+      } catch (err) {
+        updateJsonStatus(false, `Syntax error: ${err.message}`);
+      }
+    });
+    $("#btn-eval-custom").addEventListener("click", runCustomModuleEval);
+  }
+
+  function updateJsonStatus(ok, msg) {
+    const el = $("#custom-json-status");
+    el.className = `json-status ${ok ? "ok" : "err"}`;
+    el.textContent = msg;
+  }
+
+  function loadCustomTemplate(key) {
+    const tpl = CUSTOM_TEMPLATES[key];
+    if (!tpl) return;
+    $("#custom-json-editor").value = JSON.stringify(tpl, null, 2);
+    updateJsonStatus(true, `Loaded template: ${key}`);
+    runCustomModuleEval();
+  }
+
+  async function runCustomModuleEval() {
+    const out = $("#custom-result-body");
+    let parsed;
+    try {
+      parsed = JSON.parse($("#custom-json-editor").value);
+      updateJsonStatus(true, "Valid JSON");
+    } catch (err) {
+      updateJsonStatus(false, `Syntax error: ${err.message}`);
+      out.innerHTML = `<div class="alert-banner">JSON 解析失败：${escHtml(err.message)}</div>`;
+      return;
+    }
+    try {
+      const res = await apiCustomModule(parsed);
+      const ev = res.evaluation;
+      const a = ev.area;
+      const t = ev.timing;
+      const g = ev.guardrail;
+      out.innerHTML = `
+        <div class="verdict-banner v-${escHtml(g.status)}">
+          <div>
+            <div style="font-size:12px;opacity:0.8">${escHtml(ev.name)} (<code>${escHtml(ev.archetype)}</code>)</div>
+            <div style="font-size:16px;font-weight:700;margin-top:2px">${escHtml(statusLabelZh(g.status))}</div>
+          </div>
+          ${statusBadge(g.status)}
+        </div>
+        <div class="kv-grid">
+          <div class="kv-item"><div class="kv-label">Tier-0 A_phys</div><div class="kv-val mono">${fmtArea(a.a_phys_um2)}</div></div>
+          <div class="kv-item"><div class="kv-label">Tier-1 A_arch</div><div class="kv-val mono">${fmtArea(a.a_arch_um2)}</div></div>
+          <div class="kv-item"><div class="kv-label">Tier-2 A_DC</div><div class="kv-val mono">${fmtArea(a.a_dc_um2)}</div></div>
+          <div class="kv-item"><div class="kv-label">Tier-3 A_FP_bound</div><div class="kv-val mono">${fmtArea(a.a_fp_bound_um2)}</div></div>
+          <div class="kv-item"><div class="kv-label">η_arch / η_RTL / η_total</div><div class="kv-val mono" style="font-size:14px">${fmtPct(a.eta_arch)} / ${fmtPct(a.eta_rtl)} / ${fmtPct(a.eta_total)}</div></div>
+          <div class="kv-item"><div class="kv-label">Timing (T_eff / L_max / f_max)</div><div class="kv-val mono" style="font-size:14px">${t.t_eff_ps}ps / ${t.l_max_safe}L / ${t.f_max_ghz ?? "—"} GHz</div></div>
+        </div>
+        <div class="kv-item" style="margin-top:10px">
+          <div class="kv-label">Throughput / Ridge Summary</div>
+          <div style="margin-top:4px;font-size:13px">${escHtml(ev.throughput.summary)}</div>
+        </div>
+        <div style="margin-top:12px;font-size:13px">
+          <strong>护栏明细：</strong>
+          <ul class="flag-list">
+            ${g.reasons.map((r) => `<li>${escHtml(r)}</li>`).join("")}
+            ${(g.warnings || []).map((w) => `<li style="color:var(--opt-fg)">⚠ ${escHtml(w)}</li>`).join("")}
+          </ul>
+        </div>
+      `;
+    } catch (err) {
+      out.innerHTML = `<div class="alert-banner">评估失败：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // TAB 5: 12nm TECH CONSTANTS (工艺基元)
+  // -------------------------------------------------------------------------
+  const TECH_CATALOG = [
+    {
+      group: "SRAM 面积密度基元 (µm² / bit)",
+      items: [
+        ["a_sram_large", "µm²/bit", "大容量单口 SRAM Macro (如 Mmem 4096×137b)"],
+        ["a_sram_phys_floor", "µm²/bit", "TSMC 12nm SRAM 理想物理下界 (去除 ECC/外围开销)"],
+        ["a_sram_med", "µm²/bit", "中容量 SRAM Macro (如 Cmem 1024×138b / VU VRF)"],
+        ["a_sram_sm64k", "µm²/bit", "64KB 级 ShareMem SRAM 密度参考"],
+        ["a_sram_small", "µm²/bit", "小容量高频 SRAM (如 256×39b ITCM)"],
+        ["a_sram_dte_pbuf", "µm²/bit", "DTE Payload Buffer 替换为紧凑 SRAM 的校准密度"],
+        ["a_sram_tcm_merged", "µm²/bit", "RVCore ITCM/DTCM 合并后物理密度下界"],
+      ],
+    },
+    {
+      group: "FF / FIFO / 组合逻辑面积基元 (µm²)",
+      items: [
+        ["a_ff_gated", "µm²/bit", "带时钟门控标准寄存器位面积 (98.8% CG 校准)"],
+        ["a_ff_compact", "µm²/bit", "紧凑型寄存器位物理下界"],
+        ["a_fifo32_gated", "µm²/bit", "32-entry 门控 FF FIFO 含读写多路树实测密度"],
+        ["a_fifo32_ungated", "µm²/bit", "32-entry 无门控 FF FIFO 密度"],
+        ["a_ff1024_array", "µm²/bit", "1024-deep FF 阵列实测密度 (Cmem Scale 实证)"],
+        ["a_ff1024_arch", "µm²/bit", "1024-deep FF 阵列微架构下界密度"],
+        ["a_comb", "µm²/cell", "12nm 标准单元平均组合逻辑门面积"],
+      ],
+    },
+    {
+      group: "时序窗口与工艺角缩放 (ps / ratio)",
+      items: [
+        ["clk_period_ps", "ps", "目标主频 1 GHz 对应时钟周期"],
+        ["signoff_su_ps", "ps", "默认 Signoff Setup + Clock Uncertainty 预算"],
+        ["signoff_io_ps", "ps", "严格边界 IO Delay 参考预算"],
+        ["ss_gate_delay_ps", "ps/level", "SS_cold 工艺角单级逻辑门平均延迟 (用于估算 L_max)"],
+        ["corner_tmin_ss_over_tt", "×", "28 模块 9T 实测 TT → SS_cold 关键路径延迟缩放倍数"],
+        ["corner_area_ss_over_tt", "×", "28 模块 9T 实测 TT → SS_cold 综合面积缩放倍数"],
+      ],
+    },
+    {
+      group: "Floorplan 与功耗锚点",
+      items: [
+        ["fp_inflation", "×", "DC 综合面积到 Floorplan 面积的经验膨胀下界"],
+        ["sram_lef_fill_max", "ratio", "单 tile 内 SRAM LEF Macro 最大可布放填充率"],
+        ["dte_power_anchor_mw", "mW", "DTE 85p 实测功耗锚点 (93.54mW 动态 + 0.096mW 静态)"],
+      ],
+    },
+  ];
+
+  function renderTechTab(filter = "") {
+    const tech = state.config.tech_lib;
+    const q = filter.trim().toLowerCase();
+    const container = $("#tech-tables-container");
+    const groupsHtml = TECH_CATALOG.map((g) => {
+      const matched = g.items.filter(
+        ([k, unit, desc]) =>
+          !q ||
+          k.toLowerCase().includes(q) ||
+          desc.toLowerCase().includes(q) ||
+          g.group.toLowerCase().includes(q) ||
+          unit.toLowerCase().includes(q)
+      );
+      if (!matched.length) return "";
+      return `
+        <div class="tech-group">
+          <h3>${escHtml(g.group)}</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:240px">Parameter Key</th>
+                  <th class="num" style="width:130px">Value</th>
+                  <th style="width:110px">Unit</th>
+                  <th>Engineering Calibration Meaning</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${matched
+                  .map(
+                    ([k, unit, desc]) => `
+                    <tr>
+                      <td><code>${escHtml(k)}</code></td>
+                      <td class="num"><strong>${tech[k] != null ? escHtml(String(tech[k])) : "—"}</strong></td>
+                      <td class="mono" style="color:var(--text-muted)">${escHtml(unit)}</td>
+                      <td style="white-space:normal;color:var(--text-secondary)">${escHtml(desc)}</td>
+                    </tr>
+                  `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }).join("");
+    container.innerHTML = groupsHtml || `<p class="card-desc">无匹配的工艺参数。</p>`;
+
+    $("#tech-sources-list").innerHTML = (state.config.calibration_sources || [])
+      .map((s) => `<li>${escHtml(s)}</li>`)
+      .join("");
+  }
+
+  // -------------------------------------------------------------------------
+  // Theme Toggle & Event Wiring
+  // -------------------------------------------------------------------------
+  function initTheme() {
+    const saved = localStorage.getItem("bachcore_theme") || "dark";
+    applyTheme(saved);
+    $("#btn-theme-toggle").addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+      localStorage.setItem("bachcore_theme", next);
+    });
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    $("#theme-icon").textContent = theme === "dark" ? "☀" : "☾";
+    $("#theme-label").textContent = theme === "dark" ? "Light" : "Dark";
+  }
+
+  function wireGlobalEvents() {
+    $$(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchTab(btn.dataset.tab);
+        if (btn.dataset.tab === "deepdive") renderDeepDive();
+      });
+    });
+
+    $$("#ladder-mode-toggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.ladderMode = btn.dataset.mode;
+        $$("#ladder-mode-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderAreaLadderChart();
+      });
+    });
+
+    $("#btn-export-md").addEventListener("click", exportMarkdown);
+    $("#btn-export-svg").addEventListener("click", exportSvg);
+
+    $("#sb-module").addEventListener("change", (e) => {
+      $("#sandbox-form").dataset.extraOverrides = "{}";
+      populateSandboxForm(e.target.value);
+      runSandboxCheck();
+    });
+    $("#btn-sandbox-reset").addEventListener("click", () => {
+      $("#sandbox-form").dataset.extraOverrides = "{}";
+      populateSandboxForm($("#sb-module").value);
+      runSandboxCheck();
+    });
+    $("#sandbox-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      runSandboxCheck();
+    });
+
+    $("#tech-search").addEventListener("input", (e) => renderTechTab(e.target.value));
+  }
+
+  // -------------------------------------------------------------------------
+  // App Init
+  // -------------------------------------------------------------------------
+  async function init() {
+    initTheme();
+    wireGlobalEvents();
+    try {
+      await loadBootstrap();
+      $("#header-subtitle").textContent = `${state.config.tech_lib.process_node} · 85p · ${(1000 / state.config.tech_lib.clk_period_ps).toFixed(0)} GHz`;
+      $("#footer-meta").textContent = `${state.config.design} · Schema v${state.config.schema_version}`;
+      renderOverview();
+      renderDeepDive();
+      renderGuardrailTab();
+      initCustomBuilder();
+      renderTechTab();
+    } catch (err) {
+      $("#overview-kpis").innerHTML = `<div class="alert-banner" style="grid-column:1/-1">初始化加载失败：${escHtml(err.message)}</div>`;
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", init);
+})();
