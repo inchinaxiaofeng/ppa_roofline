@@ -23,16 +23,21 @@ class TestBachCoreCalibration(unittest.TestCase):
 
     def test_ts_calibration(self) -> None:
         ts = self.by_id["TS"]
-        self.assertAlmostEqual(ts.area.a_phys_um2 / 1e3, 28.23, places=1)
-        self.assertAlmostEqual(ts.area.a_arch_um2 / 1e3, 41.28, places=1)
+        self.assertAlmostEqual(ts.area.a_phys_um2 / 1e3, 34.17, places=1)
+        self.assertAlmostEqual(ts.area.a_arch_um2 / 1e3, 57.81, places=1)
         self.assertAlmostEqual(ts.area.a_dc_um2 / 1e3, 118.1, places=1)
-        self.assertAlmostEqual(ts.area.eta_arch, 0.6839, places=3)
-        self.assertAlmostEqual(ts.area.eta_rtl, 0.3496, places=3)
-        self.assertAlmostEqual(ts.area.eta_total, 0.2391, places=3)
+        self.assertAlmostEqual(ts.area.eta_arch, 0.5911, places=3)
+        self.assertAlmostEqual(ts.area.eta_rtl, 0.4895, places=3)
+        self.assertAlmostEqual(ts.area.eta_total, 0.2893, places=3)
+        self.assertTrue(ts.area.breakdown["same_cycle_contention"])
+        self.assertAlmostEqual(ts.area.breakdown["a_comb_contention_arch_um2"] / 1e3, 16.53, places=2)
         self.assertEqual(ts.guardrail.status, "OPTIMIZE_HIGH")
         self.assertTrue(ts.guardrail.is_legal)
+        self.assertEqual(ts.timing.r2r_wns_ps, -100.0)
+        self.assertEqual(ts.timing.io_wns_ps, -310.0)
         self.assertTrue(any("DEEP_LOGIC_LEVELS" in f for f in ts.timing.bottleneck_flags))
         self.assertTrue(any("SEVERE_WNS" in f for f in ts.timing.bottleneck_flags))
+        self.assertTrue(any("R2R_vs_BOUNDARY_GAP" in f for f in ts.timing.bottleneck_flags))
 
     def test_dte_calibration(self) -> None:
         dte = self.by_id["DTE"]
@@ -243,6 +248,67 @@ class TestGenericModuleAndOutputs(unittest.TestCase):
         self.assertAlmostEqual(ev.throughput.metrics["ai_ridge_ops_per_byte"], 0.5, places=3)
         self.assertLess(ev.area.a_phys_um2, ev.area.a_arch_um2)
         self.assertLess(ev.area.a_arch_um2, ev.area.a_dc_um2)
+        self.assertTrue(len(ev.calculations) >= 4)
+        self.assertEqual({c["group"] for c in ev.calculations}, {"area", "throughput", "timing", "guardrail"})
+
+    def test_r2r_vs_io_timing_vt_and_signoff_margin(self) -> None:
+        cfg = pr.load_config(pr.DEFAULT_CONFIG_PATH)
+        tech = cfg["tech_lib"]
+        ts_mod = copy.deepcopy(cfg["modules"]["TS"])
+
+        # Default: SVT (30 ps), pure 1000 ps R2R, 700 ps margin comparison
+        ev_def = pr.evaluate_module("TS", ts_mod, tech)
+        self.assertEqual(ev_def.timing.vt_tier, "SVT")
+        self.assertEqual(ev_def.timing.effective_gate_delay_ps, 30.0)
+        self.assertFalse(ev_def.timing.use_signoff_margin)
+        self.assertEqual(ev_def.timing.r2r_t_eff_ps, 1000.0)
+        self.assertAlmostEqual(ev_def.timing.r2r_l_max_safe, 33.33, places=2)
+        self.assertEqual(ev_def.timing.r2r_t_eff_with_margin_ps, 700.0)
+        self.assertAlmostEqual(ev_def.timing.r2r_l_max_with_margin, 23.33, places=2)
+        self.assertEqual(ev_def.timing.r2r_wns_ps, -100.0)
+        self.assertEqual(ev_def.timing.io_wns_ps, -310.0)
+
+        # Toggle signoff margin ON + LVT (24 ps)
+        ts_mod["actuals"]["use_signoff_margin"] = True
+        ts_mod["actuals"]["vt_tier"] = "LVT"
+        ev_lvt = pr.evaluate_module("TS", ts_mod, tech)
+        self.assertEqual(ev_lvt.timing.vt_tier, "LVT")
+        self.assertEqual(ev_lvt.timing.effective_gate_delay_ps, 24.0)
+        self.assertTrue(ev_lvt.timing.use_signoff_margin)
+        self.assertEqual(ev_lvt.timing.signoff_margin_ps, 300.0)
+        self.assertEqual(ev_lvt.timing.r2r_t_eff_ps, 700.0)
+        self.assertEqual(ev_lvt.timing.t_eff_ps, 700.0)
+        self.assertAlmostEqual(ev_lvt.timing.l_max_safe, 700.0 / 24.0, places=2)
+
+        # RVCore IO vs R2R preservation
+        rv_ev = pr.evaluate_module("RVCore", cfg["modules"]["RVCore"], tech)
+        self.assertEqual(rv_ev.timing.io_delay_ps, 500.0)
+        self.assertEqual(rv_ev.timing.io_su_delay_ps, 100.0)
+        self.assertEqual(rv_ev.timing.t_eff_ps, 400.0)
+        self.assertEqual(rv_ev.timing.r2r_t_eff_ps, 1000.0)
+        self.assertEqual(rv_ev.timing.r2r_wns_ps, -65.0)
+        self.assertEqual(rv_ev.timing.io_wns_ps, -692.4)
+
+    def test_ts_same_cycle_contention_toggle(self) -> None:
+        cfg = pr.load_config(pr.DEFAULT_CONFIG_PATH)
+        ts_no_cont = copy.deepcopy(cfg["modules"]["TS"])
+        ts_no_cont["spec"]["same_cycle_contention"] = False
+        ev = pr.evaluate_module("TS", ts_no_cont, cfg["tech_lib"])
+        self.assertAlmostEqual(ev.area.a_phys_um2 / 1e3, 28.23, places=1)
+        self.assertAlmostEqual(ev.area.a_arch_um2 / 1e3, 41.28, places=1)
+        self.assertEqual(ev.area.breakdown["a_comb_contention_arch_um2"], 0.0)
+        self.assertFalse(ev.area.breakdown["same_cycle_contention"])
+
+    def test_calculations_present_all_modules(self) -> None:
+        cfg = pr.load_config(pr.DEFAULT_CONFIG_PATH)
+        mods, _ = pr.evaluate_all(cfg)
+        for m in mods:
+            self.assertGreaterEqual(len(m.calculations), 4, msg=f"{m.module_id} missing calculations")
+            groups = {c["group"] for c in m.calculations}
+            self.assertEqual(groups, {"area", "throughput", "timing", "guardrail"}, msg=m.module_id)
+            for c in m.calculations:
+                for key in ("group", "title", "formula", "inputs", "result", "explain"):
+                    self.assertTrue(bool(c.get(key)), msg=f"{m.module_id} calc missing {key}")
 
     def test_cli_md_json_svg_generation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

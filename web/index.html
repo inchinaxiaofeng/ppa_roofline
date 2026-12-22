@@ -78,6 +78,9 @@
         <!-- 4 KPI Cards -->
         <div class="kpi-grid" id="overview-kpis"></div>
 
+        <!-- 4-Tier Plain-Chinese Term Guide -->
+        <article class="card term-guide-card" id="overview-term-guide"></article>
+
         <!-- Primary Charts Row -->
         <div class="grid-2-uneven">
           <article class="card">
@@ -134,15 +137,16 @@
                   <th>Module</th>
                   <th>Archetype</th>
                   <th class="num">Inst</th>
-                  <th class="num">A_phys</th>
-                  <th class="num">A_arch</th>
-                  <th class="num">A_DC</th>
-                  <th class="num">FP Bound</th>
-                  <th class="num">η_arch</th>
-                  <th class="num">η_RTL</th>
-                  <th class="num">η_total</th>
-                  <th class="num">WNS / Levels</th>
+                  <th class="num">A_phys <span class="help-dot" data-tt="Tier-0 物理理论极限：理想最优存储介质与最小算子/状态位下的物理下界">?</span></th>
+                  <th class="num">A_arch <span class="help-dot" data-tt="Tier-1 微架构底线（防作弊红线）：锁定当前 SRAM/FF 选型与延迟隐藏深度后的合法下界，RTL 低于它即触发 CHEAT_ALERT">?</span></th>
+                  <th class="num">A_DC <span class="help-dot" data-tt="Tier-2 DC 综合实测面积（85p / 基线）">?</span></th>
+                  <th class="num">FP Bound <span class="help-dot" data-tt="Tier-3 版图占位下界：max(SRAM LEF / ρ_max, 1.52 × A_DC)">?</span></th>
+                  <th class="num">η_arch <span class="help-dot" data-tt="架构选型效率 = A_phys / A_arch（低说明存储介质等选型失配，如 FF vs SRAM）">?</span></th>
+                  <th class="num">η_RTL <span class="help-dot" data-tt="微架构 RTL 效率（芯片版 MFU）= A_arch / A_DC（<50% 为高ROI优化富矿，>100% 为作弊告警）">?</span></th>
+                  <th class="num">η_total <span class="help-dot" data-tt="物理总效率 = A_phys / A_DC = η_arch × η_RTL">?</span></th>
+                  <th class="num">VT · R2R / IO WNS / Levels</th>
                   <th>Guardrail</th>
+                  <th class="num">推导</th>
                 </tr>
               </thead>
               <tbody id="overview-scorecard-body"></tbody>
@@ -158,6 +162,9 @@
         <!-- Module Hero Summary -->
         <div class="card module-hero" id="deepdive-hero"></div>
 
+        <!-- Compact 4-Tier Plain-Chinese Term Strip -->
+        <div class="term-guide-compact" id="deepdive-term-guide"></div>
+
         <!-- 4 Core Telemetry Cards -->
         <div class="grid-2">
           <article class="card" id="deepdive-area-card"></article>
@@ -165,6 +172,18 @@
           <article class="card" id="deepdive-throughput-card"></article>
           <article class="card" id="deepdive-guardrail-card"></article>
         </div>
+
+        <!-- Expandable Plain-Chinese Step-by-Step Derivation Drawer -->
+        <details class="card calc-drawer" id="deepdive-calc-drawer">
+          <summary class="calc-drawer-summary">
+            <div>
+              <span class="calc-drawer-title">📐 点开看具体怎么算的（白话公式拆解）</span>
+              <span class="card-desc" id="deepdive-calc-subtitle">按面积、时序、吞吐、防作弊护栏逐项拆解公式与代入数值</span>
+            </div>
+            <span class="calc-toggle-pill">展开 / 收起</span>
+          </summary>
+          <div class="calc-drawer-body" id="deepdive-calc-body"></div>
+        </details>
 
         <!-- Dedicated Interactive Visual Panel -->
         <article class="card feature-panel" id="deepdive-visual-panel"></article>
@@ -209,6 +228,24 @@
                 <div class="form-row">
                   <label for="sb-levels">Logic Levels (可空)</label>
                   <input id="sb-levels" type="number" step="1" min="1" class="input mono" placeholder="e.g. 24" />
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="form-row">
+                  <label for="sb-vt">VT 工艺阈值档位 (Gate Delay)</label>
+                  <select id="sb-vt" class="input">
+                    <option value="SVT">SVT (30 ps/级 · 85p 主力)</option>
+                    <option value="LVT">LVT (24 ps/级 · +6% 面积)</option>
+                    <option value="ULVT">ULVT (20 ps/级 · 流程禁用参考)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="sb-margin">R2R 300ps Signoff 余量</label>
+                  <select id="sb-margin" class="input">
+                    <option value="false">关闭 · 纯 1000 ps 预算 (33.3L @ SVT)</option>
+                    <option value="true">开启 · 扣 300 ps → 700 ps (23.3L @ SVT)</option>
+                  </select>
                 </div>
               </div>
 
@@ -288,6 +325,7 @@
             <input id="tech-search" type="search" class="input input-search" placeholder="筛选参数名 / 分类..." />
           </div>
           <div id="tech-tables-container"></div>
+          <div id="tech-vt-tiers" style="margin-top:16px"></div>
         </article>
 
         <article class="card">

@@ -134,6 +134,20 @@ def handle_evaluate_request(config: Dict[str, Any], body: Dict[str, Any]) -> Tup
         normalized_guard = _normalize_override_dict(guardrail_overrides, "guardrails.")
         deep_merge(cand_cfg.setdefault("guardrails", {}), normalized_guard)
 
+    actuals_overrides = body.get("actuals_overrides")
+    if actuals_overrides is not None:
+        if not isinstance(actuals_overrides, dict):
+            return HTTPStatus.BAD_REQUEST, {"error": "'actuals_overrides' must be a JSON object."}
+        normalized_actuals = _normalize_override_dict(actuals_overrides, "actuals.")
+        if "dc_area_um2" in normalized_actuals and normalized_actuals["dc_area_um2"] is not None:
+            try:
+                if float(normalized_actuals["dc_area_um2"]) <= 0:
+                    return HTTPStatus.BAD_REQUEST, {"error": "'actuals_overrides.dc_area_um2' must be > 0."}
+                normalized_actuals["dc_area_um2"] = float(normalized_actuals["dc_area_um2"])
+            except (ValueError, TypeError) as exc:
+                return HTTPStatus.BAD_REQUEST, {"error": f"Invalid numeric override in actuals_overrides: {exc}"}
+        deep_merge(cand_cfg.setdefault("actuals", {}), normalized_actuals)
+
     area_um2 = body.get("area_um2")
     wns_ps = body.get("wns_ps")
     logic_levels = body.get("logic_levels")
@@ -186,6 +200,9 @@ def handle_evaluate_request(config: Dict[str, Any], body: Dict[str, Any]) -> Tup
         "eta_total": round(cand_eval.area.eta_total - baseline_eval.area.eta_total, 4),
         "wns_ps": wns_delta,
         "logic_levels": lvl_delta,
+        "t_eff_ps": round(cand_eval.timing.t_eff_ps - baseline_eval.timing.t_eff_ps, 2),
+        "l_max_safe": round(cand_eval.timing.l_max_safe - baseline_eval.timing.l_max_safe, 2),
+        "r2r_l_max_safe": round(cand_eval.timing.r2r_l_max_safe - baseline_eval.timing.r2r_l_max_safe, 2),
         "status_before": baseline_eval.guardrail.status,
         "status_after": cand_eval.guardrail.status,
         "status_changed": baseline_eval.guardrail.status != cand_eval.guardrail.status,

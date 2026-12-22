@@ -29,8 +29,26 @@
     "corner_area_ss_over_tt": 1.002,
     "clk_period_ps": 1000.0,
     "signoff_su_ps": 300.0,
+    "r2r_signoff_margin_ps": 300.0,
     "signoff_io_ps": 600.0,
     "ss_gate_delay_ps": 30.0,
+    "vt_tiers": {
+      "SVT": {
+        "gate_delay_ps": 30.0,
+        "area_scale": 1.0,
+        "note": "标准阈值单元（当前 85p 主力，流程禁用 ULVT）"
+      },
+      "LVT": {
+        "gate_delay_ps": 24.0,
+        "area_scale": 1.06,
+        "note": "低阈值单元（如 VU 9T DC 混用 ~5% LVT；RVCore 换 LVTR TCM 捞回 +268 ps）"
+      },
+      "ULVT": {
+        "gate_delay_ps": 20.0,
+        "area_scale": 1.12,
+        "note": "超低阈值单元（12-10 周会禁用 ULVT，仅作理论参考）"
+      }
+    },
     "fp_inflation": 1.52,
     "sram_lef_fill_max": 0.53,
     "dte_power_anchor_mw": 93.61
@@ -59,6 +77,11 @@
         },
         "comb_cells_phys": 45000,
         "comb_cells_arch": 90000,
+        "same_cycle_contention": true,
+        "lut_lookup_ports": 4,
+        "contention_cells_per_user_port_phys": 320,
+        "contention_cells_per_user_port_arch": 750,
+        "ack_arbitration_cells_arch": 1500,
         "sram_macros": []
       },
       "actuals": {
@@ -68,13 +91,18 @@
           "verC_dc_um2": 46520.0
         },
         "fp_area_um2": null,
+        "vt_tier": "SVT",
+        "use_signoff_margin": false,
         "wns_ps": -310.0,
+        "r2r_wns_ps": -100.0,
+        "io_wns_ps": -310.0,
         "logic_levels": 49,
         "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
         "su_delay_ps": 300.0,
         "corner": "ss_cold",
         "power_mw": null,
-        "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+        "notes": "鲁一实测 85p DC 118.1k um2 (394.5k cells)：纯 R2R 内部路径 WNS 仅 -100 ps，全局/边界路径拉低至 -310 ps (49 级)；微架构需计入 16 流×4 口同拍并发竞争与 6 路 ACK 仲裁（A_arch=57.8k um2）。"
       },
       "guardrails": {
         "min_state_ff_bits": 12000,
@@ -125,12 +153,17 @@
           "verC_dc_um2": 606699.0
         },
         "fp_area_um2": null,
+        "vt_tier": "SVT",
+        "use_signoff_margin": false,
         "wns_ps": 0.0,
+        "r2r_wns_ps": 0.0,
+        "io_wns_ps": -500.0,
         "wns_alt": {
           "ss600_wns_ps": -500.0
         },
         "logic_levels": 24,
         "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
         "su_delay_ps": 300.0,
         "corner": "tt",
         "power_mw": 93.61,
@@ -194,17 +227,22 @@
           "all_3_cores_um2": 161400.0
         },
         "fp_area_um2": null,
+        "vt_tier": "SVT",
+        "use_signoff_margin": false,
         "wns_ps": -692.4,
+        "r2r_wns_ps": -65.0,
+        "io_wns_ps": -692.4,
         "wns_alt": {
           "io_200ps_wns_ps": -65.0,
           "lvtr_sram_wns_ps": -93.2
         },
         "logic_levels": 36,
         "io_delay_ps": 500.0,
+        "io_su_delay_ps": 100.0,
         "su_delay_ps": 100.0,
         "corner": "ss_cold",
         "power_mw": null,
-        "notes": "Single core 53.8k um2 (3 cores 161.4k), SRAM is 46%. Tight IO 0.5ns/SU 0.1ns leaves 400ps window -> WNS -692.4ps cliff across 36 levels."
+        "notes": "水荣反馈整合：单核 53.8k um2 (3 核 161.4k)，SRAM 占 46%。R2R/宽松 IO WNS 仅 -65 ps，但严格边界 IO 0.5ns/SU 0.1ns 将可用窗口压到 400 ps 导致 -692.4 ps 悬崖；换 LVTR TCM 可捞回 +268 ps (-93.2 ps)。"
       },
       "guardrails": {
         "min_sram_bytes": 12288,
@@ -258,16 +296,21 @@
           "dummy_xe_um2": 313100.0
         },
         "fp_area_um2": null,
+        "vt_tier": "SVT",
+        "use_signoff_margin": false,
         "wns_ps": -392.0,
+        "r2r_wns_ps": -392.0,
+        "io_wns_ps": null,
         "wns_alt": {
           "9t_tt_inc_wns_ps": -67.8
         },
         "logic_levels": 30,
         "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
         "su_delay_ps": 300.0,
         "corner": "ss_cold_6t",
         "power_mw": null,
-        "notes": "6T SS 1.010 mm2 is timing-unconverged (-392ps); switching to 9T TT tight 600/600/300 converges (-67.8ps) at 1.360 mm2 (+35% area penalty)."
+        "notes": "杰伦实测：6T SS_cold 1.010 mm2 时序未收敛 (R2R WNS -392 ps)；切 9T TT 600/600/300 并混用 ~5% LVT 后收敛至 -67.8 ps，面积代价 +35% (1.360 mm2)。"
       },
       "guardrails": {
         "min_vrf_mrf_bytes": 69632,
@@ -342,9 +385,14 @@
           "50p_old_est_um2": 59160000.0
         },
         "fp_area_um2": 70560000.0,
+        "vt_tier": "SVT",
+        "use_signoff_margin": false,
         "wns_ps": null,
+        "r2r_wns_ps": null,
+        "io_wns_ps": null,
         "logic_levels": null,
         "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
         "su_delay_ps": 300.0,
         "corner": "lef_plus_50p_dc",
         "power_mw": null,
@@ -391,9 +439,14 @@
       "actuals": {
         "dc_area_um2": 2550000.0,
         "fp_area_um2": null,
+        "vt_tier": "SVT",
+        "use_signoff_margin": false,
         "wns_ps": -32.8,
+        "r2r_wns_ps": -32.8,
+        "io_wns_ps": null,
         "logic_levels": 24,
         "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
         "su_delay_ps": 300.0,
         "corner": "ss_cold",
         "power_mw": null,
@@ -431,7 +484,7 @@
       "name": "Dec 5 TS Legal Optimization (tree-v3 + Yosys/DC)",
       "date": "2026-12-05",
       "target_module": "TS",
-      "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles).",
+      "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles); against contention-aware A_arch (~57.8k um2), eta_RTL rises from 49.0% to 81.6% (PASS).",
       "overrides": {
         "dc_area_um2": 70860.0,
         "state_ff_bits": 13148,

@@ -21,8 +21,26 @@
     "corner_area_ss_over_tt": 1.002,
     "clk_period_ps": 1000.0,
     "signoff_su_ps": 300.0,
+    "r2r_signoff_margin_ps": 300.0,
     "signoff_io_ps": 600.0,
     "ss_gate_delay_ps": 30.0,
+    "vt_tiers": {
+      "SVT": {
+        "gate_delay_ps": 30.0,
+        "area_scale": 1.0,
+        "note": "标准阈值单元（当前 85p 主力，流程禁用 ULVT）"
+      },
+      "LVT": {
+        "gate_delay_ps": 24.0,
+        "area_scale": 1.06,
+        "note": "低阈值单元（如 VU 9T DC 混用 ~5% LVT；RVCore 换 LVTR TCM 捞回 +268 ps）"
+      },
+      "ULVT": {
+        "gate_delay_ps": 20.0,
+        "area_scale": 1.12,
+        "note": "超低阈值单元（12-10 周会禁用 ULVT，仅作理论参考）"
+      }
+    },
     "fp_inflation": 1.52,
     "sram_lef_fill_max": 0.53,
     "dte_power_anchor_mw": 93.61
@@ -36,21 +54,26 @@
       "is_reference": false,
       "instance_count": 1,
       "area": {
-        "a_phys_um2": 28232.44,
-        "a_arch_um2": 41282.44,
+        "a_phys_um2": 34171.64,
+        "a_arch_um2": 57812.44,
         "a_dc_um2": 118100.0,
         "a_sram_lef_um2": 0.0,
         "a_fp_bound_um2": 179512.0,
         "a_fp_actual_um2": null,
-        "eta_arch": 0.6839,
-        "eta_rtl": 0.3496,
-        "eta_total": 0.2391,
+        "eta_arch": 0.5911,
+        "eta_rtl": 0.4895,
+        "eta_total": 0.2893,
         "breakdown": {
           "state_bits_min": 15652,
           "state_bits_actual": 15652,
           "a_seq_min_um2": 15182.44,
-          "a_comb_phys_um2": 13050.0,
-          "a_comb_arch_um2": 26100.0
+          "a_comb_base_phys_um2": 13050.0,
+          "a_comb_base_arch_um2": 26100.0,
+          "a_comb_contention_phys_um2": 5939.2,
+          "a_comb_contention_arch_um2": 16530.0,
+          "same_cycle_contention": true,
+          "a_comb_phys_um2": 18989.2,
+          "a_comb_arch_um2": 42630.0
         }
       },
       "throughput": {
@@ -62,13 +85,14 @@
         "active_bottleneck": "combinational_depth_and_trigger_latency",
         "metrics": {
           "num_users": 16,
-          "num_tasks": 64
+          "num_tasks": 64,
+          "lut_lookup_ports": 4
         }
       },
       "timing": {
         "clk_period_ps": 1000.0,
-        "t_eff_ps": 700.0,
-        "l_max_safe": 23.33,
+        "t_eff_ps": 1000.0,
+        "l_max_safe": 33.33,
         "wns_ps": -310.0,
         "logic_levels": 49,
         "tmin_actual_ps": 1310.0,
@@ -76,22 +100,104 @@
         "f_max_ghz": 0.763,
         "bottleneck_flags": [
           "SEVERE_WNS (-310.0 ps < -300 ps gate)",
-          "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
-        ]
+          "R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps)",
+          "DEEP_LOGIC_LEVELS (49 > safe 33.3)"
+        ],
+        "vt_tier": "SVT",
+        "effective_gate_delay_ps": 30.0,
+        "use_signoff_margin": false,
+        "signoff_margin_ps": 0.0,
+        "r2r_t_eff_ps": 1000.0,
+        "r2r_l_max_safe": 33.33,
+        "r2r_t_eff_with_margin_ps": 700.0,
+        "r2r_l_max_with_margin": 23.33,
+        "r2r_wns_ps": -100.0,
+        "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
+        "io_t_eff_ps": 700.0,
+        "io_l_max_safe": 23.33,
+        "io_wns_ps": -310.0
       },
       "guardrail": {
         "status": "OPTIMIZE_HIGH",
         "is_legal": true,
         "reasons": [
-          "eta_rtl=35.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+          "eta_rtl=49.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
         ],
         "warnings": [
           "SEVERE_WNS (-310.0 ps < -300 ps gate)",
-          "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+          "R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps)",
+          "DEEP_LOGIC_LEVELS (49 > safe 33.3)"
         ]
       },
       "power_mw": null,
-      "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+      "notes": "鲁一实测 85p DC 118.1k um2 (394.5k cells)：纯 R2R 内部路径 WNS 仅 -100 ps，全局/边界路径拉低至 -310 ps (49 级)；微架构需计入 16 流×4 口同拍并发竞争与 6 路 ACK 仲裁（A_arch=57.8k um2）。",
+      "calculations": [
+        {
+          "group": "area",
+          "title": "状态触发器底线 A_seq,min",
+          "formula": "A_seq,min = Σ(状态位) × a_ff_gated",
+          "inputs": "15,652 bits × 0.97 µm²/bit",
+          "result": "15.2k µm²",
+          "explain": "16 路并发流映射、64 项 Task LUT 与双 ACK 配对必须保留的状态寄存器面积。"
+        },
+        {
+          "group": "area",
+          "title": "基础译码与年龄仲裁组合逻辑",
+          "formula": "A_comb,base = comb_cells × a_comb",
+          "inputs": "物理 45,000 cells / 架构 90,000 cells × 0.29 µm²",
+          "result": "物理 13.1k µm² / 架构 26.1k µm²",
+          "explain": "16 路年龄优先级选择、64 项 LUT 译码与 Credit 记账的基础组合电路。"
+        },
+        {
+          "group": "area",
+          "title": "同拍并发竞争与 6 路 ACK 仲裁开销",
+          "formula": "A_cont,arch = (N_user × N_port × c_user + N_ack × c_ack) × a_comb",
+          "inputs": "开启同拍竞争：16流 × 4口 × 750 + 6ACK × 1500",
+          "result": "物理 5.9k µm² / 架构 16.5k µm²",
+          "explain": "多前端同拍查表并发冲突检测与 6 通道完成 ACK 归并，使 TS 微架构底线从 41.3k 抬升到 57.8k µm²。"
+        },
+        {
+          "group": "area",
+          "title": "四层面积汇总与效率 η",
+          "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
+          "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=118.1k µm², A_FP=179.5k µm²",
+          "result": "η_RTL=49.0%, η_total=28.9%",
+          "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。"
+        },
+        {
+          "group": "throughput",
+          "title": "控制面触发延迟约束",
+          "formula": "T_trigger = 5 拍（直连 DTE InCh 最小缓存地板）",
+          "inputs": "16 streams, 64 Task LUT, 4 LUT ports, 6 ACK",
+          "result": "5T 触发链路延迟",
+          "explain": "TS 发出调度触发到 DTE 启动搬运需经 5 拍链路，直接计入 DTE Little's Law 最小深度。"
+        },
+        {
+          "group": "timing",
+          "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+          "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+          "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+          "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-100.0 ps",
+          "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+        },
+        {
+          "group": "timing",
+          "title": "IO / 边界路径 vs 全局时序对比",
+          "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+          "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+          "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps",
+          "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "guardrail",
+          "title": "四档防作弊护栏判定",
+          "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+          "inputs": "η_arch=59.1%, η_RTL=48.9%, η_total=28.9%",
+          "result": "OPTIMIZE_HIGH（高 ROI 合法优化空间）",
+          "explain": "eta_rtl=49.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+        }
+      ]
     },
     "DTE": {
       "module_id": "DTE",
@@ -178,17 +284,31 @@
       },
       "timing": {
         "clk_period_ps": 1000.0,
-        "t_eff_ps": 700.0,
-        "l_max_safe": 23.33,
+        "t_eff_ps": 1000.0,
+        "l_max_safe": 33.33,
         "wns_ps": 0.0,
         "logic_levels": 24,
         "tmin_actual_ps": 1000.0,
         "tmin_ss_est_ps": 1710.0,
         "f_max_ghz": 1.0,
         "bottleneck_flags": [
-          "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+          "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
           "SS600_WNS_ALERT (-500.0 ps)"
-        ]
+        ],
+        "vt_tier": "SVT",
+        "effective_gate_delay_ps": 30.0,
+        "use_signoff_margin": false,
+        "signoff_margin_ps": 0.0,
+        "r2r_t_eff_ps": 1000.0,
+        "r2r_l_max_safe": 33.33,
+        "r2r_t_eff_with_margin_ps": 700.0,
+        "r2r_l_max_with_margin": 23.33,
+        "r2r_wns_ps": 0.0,
+        "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
+        "io_t_eff_ps": 700.0,
+        "io_l_max_safe": 23.33,
+        "io_wns_ps": -500.0
       },
       "guardrail": {
         "status": "ARCH_MISMATCH",
@@ -198,12 +318,62 @@
         ],
         "warnings": [
           "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
-          "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+          "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
           "SS600_WNS_ALERT (-500.0 ps)"
         ]
       },
       "power_mw": 93.61,
-      "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+      "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction.",
+      "calculations": [
+        {
+          "group": "area",
+          "title": "Little's Law 最小延迟隐藏缓存",
+          "formula": "D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B",
+          "inputs": "InCh要求≥24深(当前32)，OutCh要求≥33深(当前32)",
+          "result": "物理最小 57 KiB / 微架构配置 64 KiB",
+          "explain": "单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。"
+        },
+        {
+          "group": "area",
+          "title": "Payload 存储介质与四层面积",
+          "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
+          "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+          "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%)",
+          "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+        },
+        {
+          "group": "throughput",
+          "title": "6 条带宽天花板取最小值",
+          "formula": "Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发)",
+          "inputs": "wostd=32, OutCh_pbuf=32, TaskQ=2, Mmem延迟=30/30T",
+          "result": "16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T",
+          "explain": "大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。"
+        },
+        {
+          "group": "timing",
+          "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+          "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+          "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+          "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps",
+          "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+        },
+        {
+          "group": "timing",
+          "title": "IO / 边界路径 vs 全局时序对比",
+          "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+          "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+          "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
+          "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "guardrail",
+          "title": "四档防作弊护栏判定",
+          "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+          "inputs": "η_arch=34.0%, η_RTL=93.2%, η_total=31.7%",
+          "result": "ARCH_MISMATCH（架构/存储介质错配）",
+          "explain": "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+        }
+      ]
     },
     "RVCore": {
       "module_id": "RVCore",
@@ -259,9 +429,24 @@
         "f_max_ghz": 0.591,
         "bottleneck_flags": [
           "SEVERE_WNS (-692.4 ps < -300 ps gate)",
+          "R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps)",
           "DEEP_LOGIC_LEVELS (36 > safe 13.3)",
           "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)"
-        ]
+        ],
+        "vt_tier": "SVT",
+        "effective_gate_delay_ps": 30.0,
+        "use_signoff_margin": false,
+        "signoff_margin_ps": 0.0,
+        "r2r_t_eff_ps": 1000.0,
+        "r2r_l_max_safe": 33.33,
+        "r2r_t_eff_with_margin_ps": 700.0,
+        "r2r_l_max_with_margin": 23.33,
+        "r2r_wns_ps": -65.0,
+        "io_delay_ps": 500.0,
+        "io_su_delay_ps": 100.0,
+        "io_t_eff_ps": 400.0,
+        "io_l_max_safe": 13.33,
+        "io_wns_ps": -692.4
       },
       "guardrail": {
         "status": "PASS",
@@ -271,12 +456,63 @@
         ],
         "warnings": [
           "SEVERE_WNS (-692.4 ps < -300 ps gate)",
+          "R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps)",
           "DEEP_LOGIC_LEVELS (36 > safe 13.3)",
           "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)"
         ]
       },
       "power_mw": null,
-      "notes": "Single core 53.8k um2 (3 cores 161.4k), SRAM is 46%. Tight IO 0.5ns/SU 0.1ns leaves 400ps window -> WNS -692.4ps cliff across 36 levels."
+      "notes": "水荣反馈整合：单核 53.8k um2 (3 核 161.4k)，SRAM 占 46%。R2R/宽松 IO WNS 仅 -65 ps，但严格边界 IO 0.5ns/SU 0.1ns 将可用窗口压到 400 ps 导致 -692.4 ps 悬崖；换 LVTR TCM 可捞回 +268 ps (-93.2 ps)。",
+      "calculations": [
+        {
+          "group": "area",
+          "title": "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）",
+          "formula": "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180",
+          "inputs": "共 12,288 B (8 颗小 Bank 宏) vs 合并物理密度 0.180 µm²/b",
+          "result": "A_sram_lef=24.9k µm²（占 DC 46.3%），物理下界=17.7k µm²",
+          "explain": "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。"
+        },
+        {
+          "group": "area",
+          "title": "标量核逻辑 + SRAM 四层总面积",
+          "formula": "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k",
+          "inputs": "单核 DC=53.8k µm²（3 核合计 161.4k µm²）",
+          "result": "A_phys=33.7k µm², A_arch=47.9k µm², η_RTL=89.0%",
+          "explain": "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐。"
+        },
+        {
+          "group": "throughput",
+          "title": "单线程 DSAW 指令派发上限",
+          "formula": "Θ_RV = Packet_Bytes / (T_setup + c_wr × n_writes)",
+          "inputs": "7,168B 包, setup=5T, 20次写 × 3.2T/写=69T (理想旁路 1.0T/写=25T)",
+          "result": "当前固件 103.9 B/T（需 ≤28T 才喂满 256 B/T）",
+          "explain": "无 WB 旁路时 3.2 拍/写会拖慢 DTE；加写回旁路或模板化写可降到 1.0 拍/写（286.7 B/T）。"
+        },
+        {
+          "group": "timing",
+          "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+          "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+          "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+          "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-65.0 ps",
+          "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+        },
+        {
+          "group": "timing",
+          "title": "IO / 边界路径 vs 全局时序对比",
+          "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+          "inputs": "IO=500ps, SU=100ps, t_gate=30ps",
+          "result": "T_eff,IO=400ps (L_max,IO=13.3级), IO/全局 WNS=-692.4 ps",
+          "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "guardrail",
+          "title": "四档防作弊护栏判定",
+          "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+          "inputs": "η_arch=70.3%, η_RTL=89.0%, η_total=62.6%",
+          "result": "PASS（合法通过）",
+          "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%)"
+        }
+      ]
     },
     "VU": {
       "module_id": "VU",
@@ -319,8 +555,8 @@
       },
       "timing": {
         "clk_period_ps": 1000.0,
-        "t_eff_ps": 700.0,
-        "l_max_safe": 23.33,
+        "t_eff_ps": 1000.0,
+        "l_max_safe": 33.33,
         "wns_ps": -392.0,
         "logic_levels": 30,
         "tmin_actual_ps": 1392.0,
@@ -328,9 +564,22 @@
         "f_max_ghz": 0.718,
         "bottleneck_flags": [
           "SEVERE_WNS (-392.0 ps < -300 ps gate)",
-          "DEEP_LOGIC_LEVELS (30 > safe 23.3)",
           "VU_6T_UNCONVERGED (9T convergence adds +35% area)"
-        ]
+        ],
+        "vt_tier": "SVT",
+        "effective_gate_delay_ps": 30.0,
+        "use_signoff_margin": false,
+        "signoff_margin_ps": 0.0,
+        "r2r_t_eff_ps": 1000.0,
+        "r2r_l_max_safe": 33.33,
+        "r2r_t_eff_with_margin_ps": 700.0,
+        "r2r_l_max_with_margin": 23.33,
+        "r2r_wns_ps": -392.0,
+        "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
+        "io_t_eff_ps": 700.0,
+        "io_l_max_safe": 23.33,
+        "io_wns_ps": null
       },
       "guardrail": {
         "status": "PASS",
@@ -340,12 +589,61 @@
         ],
         "warnings": [
           "SEVERE_WNS (-392.0 ps < -300 ps gate)",
-          "DEEP_LOGIC_LEVELS (30 > safe 23.3)",
           "VU_6T_UNCONVERGED (9T convergence adds +35% area)"
         ]
       },
       "power_mw": null,
-      "notes": "6T SS 1.010 mm2 is timing-unconverged (-392ps); switching to 9T TT tight 600/600/300 converges (-67.8ps) at 1.360 mm2 (+35% area penalty)."
+      "notes": "杰伦实测：6T SS_cold 1.010 mm2 时序未收敛 (R2R WNS -392 ps)；切 9T TT 600/600/300 并混用 ~5% LVT 后收敛至 -67.8 ps，面积代价 +35% (1.360 mm2)。",
+      "calculations": [
+        {
+          "group": "area",
+          "title": "向量寄存器堆 VRF + MRF (64KB + 4KB)",
+          "formula": "A_sram_lef = 32×VRF(3,922) + 4×MRF(2,674)；A_sram_phys = bits × a_sram_med",
+          "inputs": "36 颗小宏合计 68 KiB，中宏物理密度 0.150 µm²/b",
+          "result": "A_sram_lef=136.2k µm² vs 物理下界 83.6k µm²",
+          "explain": "36 颗窄小 SRAM 宏支撑 1024b 向量并行读写，付出约 52.6k µm² 多 Bank 外围开销。"
+        },
+        {
+          "group": "area",
+          "title": "5 条向量算子流水线 + 格式控制",
+          "formula": "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt",
+          "inputs": "VALU 1400/1800, VSFU 2000/2800, 控制 100.0k µm²/170.0k µm²",
+          "result": "A_phys=446.0k µm², A_arch=658.2k µm², 6T DC=1.01 mm² (η_RTL=65.1%)",
+          "explain": "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%。"
+        },
+        {
+          "group": "throughput",
+          "title": "计算-访存脊点 AI_ridge",
+          "formula": "AI_ridge = 峰值算力 (GOPS) / Cmem 单向带宽 (GB/s)",
+          "inputs": "FP32=32 GOPS, BF16=64 GOPS, Cmem 单向=128 GB/s (双向 256 GB/s)",
+          "result": "AI_ridge = 0.25 (FP32) / 0.50 (BF16) Ops/Byte",
+          "explain": "VecADD/TopK 等低算术强度算子卡在 128 GB/s 带宽墙，须通过算子融合跨过脊点。"
+        },
+        {
+          "group": "timing",
+          "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+          "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+          "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+          "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-392.0 ps",
+          "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+        },
+        {
+          "group": "timing",
+          "title": "IO / 边界路径 vs 全局时序对比",
+          "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+          "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+          "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—",
+          "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "guardrail",
+          "title": "四档防作弊护栏判定",
+          "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+          "inputs": "η_arch=67.8%, η_RTL=65.1%, η_total=44.1%",
+          "result": "PASS（合法通过）",
+          "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=65.1%, eta_arch=67.8%)"
+        }
+      ]
     },
     "MU": {
       "module_id": "MU",
@@ -417,14 +715,28 @@
       },
       "timing": {
         "clk_period_ps": 1000.0,
-        "t_eff_ps": 700.0,
-        "l_max_safe": 23.33,
+        "t_eff_ps": 1000.0,
+        "l_max_safe": 33.33,
         "wns_ps": null,
         "logic_levels": null,
         "tmin_actual_ps": null,
         "tmin_ss_est_ps": null,
         "f_max_ghz": null,
-        "bottleneck_flags": []
+        "bottleneck_flags": [],
+        "vt_tier": "SVT",
+        "effective_gate_delay_ps": 30.0,
+        "use_signoff_margin": false,
+        "signoff_margin_ps": 0.0,
+        "r2r_t_eff_ps": 1000.0,
+        "r2r_l_max_safe": 33.33,
+        "r2r_t_eff_with_margin_ps": 700.0,
+        "r2r_l_max_with_margin": 23.33,
+        "r2r_wns_ps": null,
+        "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
+        "io_t_eff_ps": 700.0,
+        "io_l_max_safe": 23.33,
+        "io_wns_ps": null
       },
       "guardrail": {
         "status": "PASS",
@@ -437,7 +749,57 @@
         ]
       },
       "power_mw": null,
-      "notes": "98% of BachCore area. 36MiB SRAM LEF (37.205 mm2) is 85.2% of 12nm floor; FP bound 70.56 mm2 set by 52.7% macro fill. Non-SRAM logic (7.67 mm2, 42% DW_fifo) has eta_logic_total=37.9%."
+      "notes": "98% of BachCore area. 36MiB SRAM LEF (37.205 mm2) is 85.2% of 12nm floor; FP bound 70.56 mm2 set by 52.7% macro fill. Non-SRAM logic (7.67 mm2, 42% DW_fifo) has eta_logic_total=37.9%.",
+      "calculations": [
+        {
+          "group": "area",
+          "title": "36 MiB Mmem SRAM LEF 与后端宏填充墙",
+          "formula": "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)",
+          "inputs": "SRAM LEF=37.20 mm²（物理极限 31.71 mm², η_sram=85.2%），填充率上限 ρ_max=52.73%",
+          "result": "A_FP,bound = 70.56 mm²（8.4×8.4 mm）",
+          "explain": "36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地。"
+        },
+        {
+          "group": "area",
+          "title": "非 SRAM 纯逻辑效率剥离（含 DW_fifo 42%）",
+          "formula": "η_logic_total = A_logic_phys / A_logic_dc；η_logic_RTL = A_logic_arch / A_logic_dc",
+          "inputs": "A_logic_phys=2.91 mm², A_logic_arch=5.38 mm², A_logic_dc=7.67 mm²",
+          "result": "η_logic_RTL=70.1%, η_logic_total=37.9%（整体表观 η_total=77.1%）",
+          "explain": "大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%，DW_fifo 是头号压缩靶点。"
+        },
+        {
+          "group": "throughput",
+          "title": "Batch=1 LLM Decode 精确 Ridge 对齐",
+          "formula": "所需权重带宽 = MAC/T × weight_bytes 与 Mmem 8,192 B/T 比对",
+          "inputs": "W16A16: 4096×2B=8192 B/T；W8A8: 8192×1B=8192 B/T；W4A8: 16384×0.5B=8192 B/T",
+          "result": "三档精度均为 100% 精确 Ridge 匹配（8.19 / 16.38 / 32.77 TOPS）",
+          "explain": "MAC 算力墙与 8 TB/s Mmem 带宽墙在 Batch=1 时精准交汇；Cmem 最小原语仅耗 0.50T 读 / 0.50T 写。"
+        },
+        {
+          "group": "timing",
+          "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+          "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+          "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+          "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=—",
+          "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+        },
+        {
+          "group": "timing",
+          "title": "IO / 边界路径 vs 全局时序对比",
+          "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+          "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+          "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—",
+          "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "guardrail",
+          "title": "四档防作弊护栏判定",
+          "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+          "inputs": "η_arch=81.3%, η_RTL=94.9%, η_total=77.1%",
+          "result": "PASS（合法通过）",
+          "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=94.9%, eta_arch=81.3%)"
+        }
+      ]
     },
     "Cmem": {
       "module_id": "Cmem",
@@ -476,17 +838,30 @@
       },
       "timing": {
         "clk_period_ps": 1000.0,
-        "t_eff_ps": 700.0,
-        "l_max_safe": 23.33,
+        "t_eff_ps": 1000.0,
+        "l_max_safe": 33.33,
         "wns_ps": -32.8,
         "logic_levels": 24,
         "tmin_actual_ps": 1032.8,
         "tmin_ss_est_ps": 1032.8,
         "f_max_ghz": 0.968,
         "bottleneck_flags": [
-          "MINOR_WNS (-32.8 ps)",
-          "DEEP_LOGIC_LEVELS (24 > safe 23.3)"
-        ]
+          "MINOR_WNS (-32.8 ps)"
+        ],
+        "vt_tier": "SVT",
+        "effective_gate_delay_ps": 30.0,
+        "use_signoff_margin": false,
+        "signoff_margin_ps": 0.0,
+        "r2r_t_eff_ps": 1000.0,
+        "r2r_l_max_safe": 33.33,
+        "r2r_t_eff_with_margin_ps": 700.0,
+        "r2r_l_max_with_margin": 23.33,
+        "r2r_wns_ps": -32.8,
+        "io_delay_ps": 0.0,
+        "io_su_delay_ps": 300.0,
+        "io_t_eff_ps": 700.0,
+        "io_l_max_safe": 23.33,
+        "io_wns_ps": null
       },
       "guardrail": {
         "status": "ARCH_MISMATCH",
@@ -495,12 +870,53 @@
           "FF storage array exceeds SRAM physical floor by 18.3x (>= 5.0x threshold; replace FF array with SRAM)"
         ],
         "warnings": [
-          "MINOR_WNS (-32.8 ps)",
-          "DEEP_LOGIC_LEVELS (24 > safe 23.3)"
+          "MINOR_WNS (-32.8 ps)"
         ]
       },
       "power_mw": null,
-      "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.055 mm2 (18.3x SRAM floor 57.7k um2), nearly matching the entire 1 MiB data SRAM (1.26 mm2)."
+      "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.055 mm2 (18.3x SRAM floor 57.7k um2), nearly matching the entire 1 MiB data SRAM (1.26 mm2).",
+      "calculations": [
+        {
+          "group": "area",
+          "title": "1 MiB Data SRAM vs 32 KiB Scale FF 介质失配",
+          "formula": "膨胀倍数 = Scale_FF 实测面积 (4.02 µm²/b) / SRAM 物理下界 (0.22 µm²/b)",
+          "inputs": "Data SRAM=1.26 mm² (1 MiB) vs Scale FF=1.05 mm² (32 KiB) vs SRAM底线=57.7k µm²",
+          "result": "Scale FF 膨胀 18.3×（几乎等于 32 倍容量的 Data SRAM！）",
+          "explain": "1024 深阵列强行用 FF 会触发巨大的译码与多路选择树，换成紧凑 SRAM 可立省 ~1.00 mm²。"
+        },
+        {
+          "group": "throughput",
+          "title": "存储子系统带宽与容量参考",
+          "formula": "Data SRAM 64×1024×138b + Scale 8×1024×32b",
+          "inputs": "Data SRAM=1,024 KiB, Scale FF 阈值=5.0×",
+          "result": "实测 18.3× 触发 ARCH_MISMATCH 交叉验证",
+          "explain": "用作校准整个 PPA Roofline 存储密度模型可信度的教科书级对照样本。"
+        },
+        {
+          "group": "timing",
+          "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+          "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+          "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+          "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-32.8 ps",
+          "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+        },
+        {
+          "group": "timing",
+          "title": "IO / 边界路径 vs 全局时序对比",
+          "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+          "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+          "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—",
+          "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "guardrail",
+          "title": "四档防作弊护栏判定",
+          "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+          "inputs": "η_arch=65.5%, η_RTL=90.8%, η_total=59.5%",
+          "result": "ARCH_MISMATCH（架构/存储介质错配）",
+          "explain": "FF storage array exceeds SRAM physical floor by 18.3x (>= 5.0x threshold; replace FF array with SRAM)"
+        }
+      ]
     }
   },
   "scenarios": {
@@ -594,17 +1010,31 @@
         },
         "timing": {
           "clk_period_ps": 1000.0,
-          "t_eff_ps": 700.0,
-          "l_max_safe": 23.33,
+          "t_eff_ps": 1000.0,
+          "l_max_safe": 33.33,
           "wns_ps": 0.0,
           "logic_levels": 24,
           "tmin_actual_ps": 1000.0,
           "tmin_ss_est_ps": 1710.0,
           "f_max_ghz": 1.0,
           "bottleneck_flags": [
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
-          ]
+          ],
+          "vt_tier": "SVT",
+          "effective_gate_delay_ps": 30.0,
+          "use_signoff_margin": false,
+          "signoff_margin_ps": 0.0,
+          "r2r_t_eff_ps": 1000.0,
+          "r2r_l_max_safe": 33.33,
+          "r2r_t_eff_with_margin_ps": 700.0,
+          "r2r_l_max_with_margin": 23.33,
+          "r2r_wns_ps": 0.0,
+          "io_delay_ps": 0.0,
+          "io_su_delay_ps": 300.0,
+          "io_t_eff_ps": 700.0,
+          "io_l_max_safe": 23.33,
+          "io_wns_ps": -500.0
         },
         "guardrail": {
           "status": "ARCH_MISMATCH",
@@ -614,12 +1044,62 @@
           ],
           "warnings": [
             "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
           ]
         },
         "power_mw": 93.61,
-        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction.",
+        "calculations": [
+          {
+            "group": "area",
+            "title": "Little's Law 最小延迟隐藏缓存",
+            "formula": "D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B",
+            "inputs": "InCh要求≥24深(当前32)，OutCh要求≥33深(当前32)",
+            "result": "物理最小 57 KiB / 微架构配置 64 KiB",
+            "explain": "单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。"
+          },
+          {
+            "group": "area",
+            "title": "Payload 存储介质与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+          },
+          {
+            "group": "throughput",
+            "title": "6 条带宽天花板取最小值",
+            "formula": "Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发)",
+            "inputs": "wostd=32, OutCh_pbuf=32, TaskQ=2, Mmem延迟=30/30T",
+            "result": "16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T",
+            "explain": "大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。"
+          },
+          {
+            "group": "timing",
+            "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+            "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+            "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps",
+            "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+          },
+          {
+            "group": "timing",
+            "title": "IO / 边界路径 vs 全局时序对比",
+            "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+            "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
+            "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "guardrail",
+            "title": "四档防作弊护栏判定",
+            "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            "inputs": "η_arch=34.0%, η_RTL=93.2%, η_total=31.7%",
+            "result": "ARCH_MISMATCH（架构/存储介质错配）",
+            "explain": "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+          }
+        ]
       },
       "candidate": {
         "module_id": "DTE",
@@ -706,17 +1186,31 @@
         },
         "timing": {
           "clk_period_ps": 1000.0,
-          "t_eff_ps": 700.0,
-          "l_max_safe": 23.33,
+          "t_eff_ps": 1000.0,
+          "l_max_safe": 33.33,
           "wns_ps": 0.0,
           "logic_levels": 24,
           "tmin_actual_ps": 1000.0,
           "tmin_ss_est_ps": 1710.0,
           "f_max_ghz": 1.0,
           "bottleneck_flags": [
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
-          ]
+          ],
+          "vt_tier": "SVT",
+          "effective_gate_delay_ps": 30.0,
+          "use_signoff_margin": false,
+          "signoff_margin_ps": 0.0,
+          "r2r_t_eff_ps": 1000.0,
+          "r2r_l_max_safe": 33.33,
+          "r2r_t_eff_with_margin_ps": 700.0,
+          "r2r_l_max_with_margin": 23.33,
+          "r2r_wns_ps": 0.0,
+          "io_delay_ps": 0.0,
+          "io_su_delay_ps": 300.0,
+          "io_t_eff_ps": 700.0,
+          "io_l_max_safe": 23.33,
+          "io_wns_ps": -500.0
         },
         "guardrail": {
           "status": "CHEAT_ALERT",
@@ -728,12 +1222,62 @@
             "eta_rtl=142.6% > 100% (DC area breaks below Tier-1 microarch floor A_arch)"
           ],
           "warnings": [
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
           ]
         },
         "power_mw": 93.61,
-        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction.",
+        "calculations": [
+          {
+            "group": "area",
+            "title": "Little's Law 最小延迟隐藏缓存",
+            "formula": "D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B",
+            "inputs": "InCh要求≥24深(当前8)，OutCh要求≥33深(当前11)",
+            "result": "物理最小 57 KiB / 微架构配置 56 KiB",
+            "explain": "单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。"
+          },
+          {
+            "group": "area",
+            "title": "Payload 存储介质与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "result": "A_phys=246.2k µm², A_arch=654.0k µm², A_DC=458.7k µm² (η_RTL=142.6%)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+          },
+          {
+            "group": "throughput",
+            "title": "6 条带宽天花板取最小值",
+            "formula": "Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发)",
+            "inputs": "wostd=32, OutCh_pbuf=11, TaskQ=2, Mmem延迟=30/30T",
+            "result": "16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T",
+            "explain": "大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。"
+          },
+          {
+            "group": "timing",
+            "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+            "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+            "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps",
+            "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+          },
+          {
+            "group": "timing",
+            "title": "IO / 边界路径 vs 全局时序对比",
+            "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+            "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
+            "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "guardrail",
+            "title": "四档防作弊护栏判定",
+            "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            "inputs": "η_arch=37.6%, η_RTL=142.6%, η_total=53.7%",
+            "result": "CHEAT_ALERT（防作弊告警（违规））",
+            "explain": "in_buf_depth=8 < latency-hiding floor 24 (23 + n_rv_writes=1)"
+          }
+        ]
       },
       "area_delta_pct": -41.0,
       "eta_total_before": 0.3167,
@@ -748,7 +1292,7 @@
       "scenario_id": "ts_opt_1205",
       "name": "Dec 5 TS Legal Optimization (tree-v3 + Yosys/DC)",
       "target_module": "TS",
-      "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles).",
+      "description": "AI cut stream_map cells 121,279 -> 48,425 (-60%) with FFs down only -16% (retaining ~13.1k state bits >= 12k floor), achieving ~-40% core area reduction with 0 mismatches across 48 new seeds (1.3M+ cycles); against contention-aware A_arch (~57.8k um2), eta_RTL rises from 49.0% to 81.6% (PASS).",
       "baseline": {
         "module_id": "TS",
         "name": "TS (Task Scheduler)",
@@ -757,21 +1301,26 @@
         "is_reference": false,
         "instance_count": 1,
         "area": {
-          "a_phys_um2": 28232.44,
-          "a_arch_um2": 41282.44,
+          "a_phys_um2": 34171.64,
+          "a_arch_um2": 57812.44,
           "a_dc_um2": 118100.0,
           "a_sram_lef_um2": 0.0,
           "a_fp_bound_um2": 179512.0,
           "a_fp_actual_um2": null,
-          "eta_arch": 0.6839,
-          "eta_rtl": 0.3496,
-          "eta_total": 0.2391,
+          "eta_arch": 0.5911,
+          "eta_rtl": 0.4895,
+          "eta_total": 0.2893,
           "breakdown": {
             "state_bits_min": 15652,
             "state_bits_actual": 15652,
             "a_seq_min_um2": 15182.44,
-            "a_comb_phys_um2": 13050.0,
-            "a_comb_arch_um2": 26100.0
+            "a_comb_base_phys_um2": 13050.0,
+            "a_comb_base_arch_um2": 26100.0,
+            "a_comb_contention_phys_um2": 5939.2,
+            "a_comb_contention_arch_um2": 16530.0,
+            "same_cycle_contention": true,
+            "a_comb_phys_um2": 18989.2,
+            "a_comb_arch_um2": 42630.0
           }
         },
         "throughput": {
@@ -783,13 +1332,14 @@
           "active_bottleneck": "combinational_depth_and_trigger_latency",
           "metrics": {
             "num_users": 16,
-            "num_tasks": 64
+            "num_tasks": 64,
+            "lut_lookup_ports": 4
           }
         },
         "timing": {
           "clk_period_ps": 1000.0,
-          "t_eff_ps": 700.0,
-          "l_max_safe": 23.33,
+          "t_eff_ps": 1000.0,
+          "l_max_safe": 33.33,
           "wns_ps": -310.0,
           "logic_levels": 49,
           "tmin_actual_ps": 1310.0,
@@ -797,22 +1347,104 @@
           "f_max_ghz": 0.763,
           "bottleneck_flags": [
             "SEVERE_WNS (-310.0 ps < -300 ps gate)",
-            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
-          ]
+            "R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps)",
+            "DEEP_LOGIC_LEVELS (49 > safe 33.3)"
+          ],
+          "vt_tier": "SVT",
+          "effective_gate_delay_ps": 30.0,
+          "use_signoff_margin": false,
+          "signoff_margin_ps": 0.0,
+          "r2r_t_eff_ps": 1000.0,
+          "r2r_l_max_safe": 33.33,
+          "r2r_t_eff_with_margin_ps": 700.0,
+          "r2r_l_max_with_margin": 23.33,
+          "r2r_wns_ps": -100.0,
+          "io_delay_ps": 0.0,
+          "io_su_delay_ps": 300.0,
+          "io_t_eff_ps": 700.0,
+          "io_l_max_safe": 23.33,
+          "io_wns_ps": -310.0
         },
         "guardrail": {
           "status": "OPTIMIZE_HIGH",
           "is_legal": true,
           "reasons": [
-            "eta_rtl=35.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+            "eta_rtl=49.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
           ],
           "warnings": [
             "SEVERE_WNS (-310.0 ps < -300 ps gate)",
-            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+            "R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps)",
+            "DEEP_LOGIC_LEVELS (49 > safe 33.3)"
           ]
         },
         "power_mw": null,
-        "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+        "notes": "鲁一实测 85p DC 118.1k um2 (394.5k cells)：纯 R2R 内部路径 WNS 仅 -100 ps，全局/边界路径拉低至 -310 ps (49 级)；微架构需计入 16 流×4 口同拍并发竞争与 6 路 ACK 仲裁（A_arch=57.8k um2）。",
+        "calculations": [
+          {
+            "group": "area",
+            "title": "状态触发器底线 A_seq,min",
+            "formula": "A_seq,min = Σ(状态位) × a_ff_gated",
+            "inputs": "15,652 bits × 0.97 µm²/bit",
+            "result": "15.2k µm²",
+            "explain": "16 路并发流映射、64 项 Task LUT 与双 ACK 配对必须保留的状态寄存器面积。"
+          },
+          {
+            "group": "area",
+            "title": "基础译码与年龄仲裁组合逻辑",
+            "formula": "A_comb,base = comb_cells × a_comb",
+            "inputs": "物理 45,000 cells / 架构 90,000 cells × 0.29 µm²",
+            "result": "物理 13.1k µm² / 架构 26.1k µm²",
+            "explain": "16 路年龄优先级选择、64 项 LUT 译码与 Credit 记账的基础组合电路。"
+          },
+          {
+            "group": "area",
+            "title": "同拍并发竞争与 6 路 ACK 仲裁开销",
+            "formula": "A_cont,arch = (N_user × N_port × c_user + N_ack × c_ack) × a_comb",
+            "inputs": "开启同拍竞争：16流 × 4口 × 750 + 6ACK × 1500",
+            "result": "物理 5.9k µm² / 架构 16.5k µm²",
+            "explain": "多前端同拍查表并发冲突检测与 6 通道完成 ACK 归并，使 TS 微架构底线从 41.3k 抬升到 57.8k µm²。"
+          },
+          {
+            "group": "area",
+            "title": "四层面积汇总与效率 η",
+            "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
+            "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=118.1k µm², A_FP=179.5k µm²",
+            "result": "η_RTL=49.0%, η_total=28.9%",
+            "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。"
+          },
+          {
+            "group": "throughput",
+            "title": "控制面触发延迟约束",
+            "formula": "T_trigger = 5 拍（直连 DTE InCh 最小缓存地板）",
+            "inputs": "16 streams, 64 Task LUT, 4 LUT ports, 6 ACK",
+            "result": "5T 触发链路延迟",
+            "explain": "TS 发出调度触发到 DTE 启动搬运需经 5 拍链路，直接计入 DTE Little's Law 最小深度。"
+          },
+          {
+            "group": "timing",
+            "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+            "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+            "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-100.0 ps",
+            "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+          },
+          {
+            "group": "timing",
+            "title": "IO / 边界路径 vs 全局时序对比",
+            "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+            "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps",
+            "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "guardrail",
+            "title": "四档防作弊护栏判定",
+            "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            "inputs": "η_arch=59.1%, η_RTL=48.9%, η_total=28.9%",
+            "result": "OPTIMIZE_HIGH（高 ROI 合法优化空间）",
+            "explain": "eta_rtl=49.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target)"
+          }
+        ]
       },
       "candidate": {
         "module_id": "TS",
@@ -822,21 +1454,26 @@
         "is_reference": false,
         "instance_count": 1,
         "area": {
-          "a_phys_um2": 28232.44,
-          "a_arch_um2": 41282.44,
+          "a_phys_um2": 34171.64,
+          "a_arch_um2": 57812.44,
           "a_dc_um2": 70860.0,
           "a_sram_lef_um2": 0.0,
           "a_fp_bound_um2": 107707.2,
           "a_fp_actual_um2": null,
-          "eta_arch": 0.6839,
-          "eta_rtl": 0.5826,
-          "eta_total": 0.3984,
+          "eta_arch": 0.5911,
+          "eta_rtl": 0.8159,
+          "eta_total": 0.4822,
           "breakdown": {
             "state_bits_min": 15652,
             "state_bits_actual": 13148,
             "a_seq_min_um2": 15182.44,
-            "a_comb_phys_um2": 13050.0,
-            "a_comb_arch_um2": 26100.0
+            "a_comb_base_phys_um2": 13050.0,
+            "a_comb_base_arch_um2": 26100.0,
+            "a_comb_contention_phys_um2": 5939.2,
+            "a_comb_contention_arch_um2": 16530.0,
+            "same_cycle_contention": true,
+            "a_comb_phys_um2": 18989.2,
+            "a_comb_arch_um2": 42630.0
           }
         },
         "throughput": {
@@ -848,13 +1485,14 @@
           "active_bottleneck": "combinational_depth_and_trigger_latency",
           "metrics": {
             "num_users": 16,
-            "num_tasks": 64
+            "num_tasks": 64,
+            "lut_lookup_ports": 4
           }
         },
         "timing": {
           "clk_period_ps": 1000.0,
-          "t_eff_ps": 700.0,
-          "l_max_safe": 23.33,
+          "t_eff_ps": 1000.0,
+          "l_max_safe": 33.33,
           "wns_ps": -310.0,
           "logic_levels": 49,
           "tmin_actual_ps": 1310.0,
@@ -862,28 +1500,110 @@
           "f_max_ghz": 0.763,
           "bottleneck_flags": [
             "SEVERE_WNS (-310.0 ps < -300 ps gate)",
-            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
-          ]
+            "R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps)",
+            "DEEP_LOGIC_LEVELS (49 > safe 33.3)"
+          ],
+          "vt_tier": "SVT",
+          "effective_gate_delay_ps": 30.0,
+          "use_signoff_margin": false,
+          "signoff_margin_ps": 0.0,
+          "r2r_t_eff_ps": 1000.0,
+          "r2r_l_max_safe": 33.33,
+          "r2r_t_eff_with_margin_ps": 700.0,
+          "r2r_l_max_with_margin": 23.33,
+          "r2r_wns_ps": -100.0,
+          "io_delay_ps": 0.0,
+          "io_su_delay_ps": 300.0,
+          "io_t_eff_ps": 700.0,
+          "io_l_max_safe": 23.33,
+          "io_wns_ps": -310.0
         },
         "guardrail": {
           "status": "PASS",
           "is_legal": true,
           "reasons": [
-            "Legal implementation within Tier-1 guardrail (eta_rtl=58.3%, eta_arch=68.4%)"
+            "Legal implementation within Tier-1 guardrail (eta_rtl=81.6%, eta_arch=59.1%)"
           ],
           "warnings": [
             "SEVERE_WNS (-310.0 ps < -300 ps gate)",
-            "DEEP_LOGIC_LEVELS (49 > safe 23.3)"
+            "R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps)",
+            "DEEP_LOGIC_LEVELS (49 > safe 33.3)"
           ]
         },
         "power_mw": null,
-        "notes": "85p DC 118.1k um2 (394.5k cells), >85% combinational bloat; WNS -310ps exceeds -300ps gate with 49 logic levels."
+        "notes": "鲁一实测 85p DC 118.1k um2 (394.5k cells)：纯 R2R 内部路径 WNS 仅 -100 ps，全局/边界路径拉低至 -310 ps (49 级)；微架构需计入 16 流×4 口同拍并发竞争与 6 路 ACK 仲裁（A_arch=57.8k um2）。",
+        "calculations": [
+          {
+            "group": "area",
+            "title": "状态触发器底线 A_seq,min",
+            "formula": "A_seq,min = Σ(状态位) × a_ff_gated",
+            "inputs": "15,652 bits × 0.97 µm²/bit",
+            "result": "15.2k µm²",
+            "explain": "16 路并发流映射、64 项 Task LUT 与双 ACK 配对必须保留的状态寄存器面积。"
+          },
+          {
+            "group": "area",
+            "title": "基础译码与年龄仲裁组合逻辑",
+            "formula": "A_comb,base = comb_cells × a_comb",
+            "inputs": "物理 45,000 cells / 架构 90,000 cells × 0.29 µm²",
+            "result": "物理 13.1k µm² / 架构 26.1k µm²",
+            "explain": "16 路年龄优先级选择、64 项 LUT 译码与 Credit 记账的基础组合电路。"
+          },
+          {
+            "group": "area",
+            "title": "同拍并发竞争与 6 路 ACK 仲裁开销",
+            "formula": "A_cont,arch = (N_user × N_port × c_user + N_ack × c_ack) × a_comb",
+            "inputs": "开启同拍竞争：16流 × 4口 × 750 + 6ACK × 1500",
+            "result": "物理 5.9k µm² / 架构 16.5k µm²",
+            "explain": "多前端同拍查表并发冲突检测与 6 通道完成 ACK 归并，使 TS 微架构底线从 41.3k 抬升到 57.8k µm²。"
+          },
+          {
+            "group": "area",
+            "title": "四层面积汇总与效率 η",
+            "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
+            "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=70.9k µm², A_FP=107.7k µm²",
+            "result": "η_RTL=81.6%, η_total=48.2%",
+            "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。"
+          },
+          {
+            "group": "throughput",
+            "title": "控制面触发延迟约束",
+            "formula": "T_trigger = 5 拍（直连 DTE InCh 最小缓存地板）",
+            "inputs": "16 streams, 64 Task LUT, 4 LUT ports, 6 ACK",
+            "result": "5T 触发链路延迟",
+            "explain": "TS 发出调度触发到 DTE 启动搬运需经 5 拍链路，直接计入 DTE Little's Law 最小深度。"
+          },
+          {
+            "group": "timing",
+            "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+            "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+            "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-100.0 ps",
+            "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+          },
+          {
+            "group": "timing",
+            "title": "IO / 边界路径 vs 全局时序对比",
+            "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+            "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps",
+            "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "guardrail",
+            "title": "四档防作弊护栏判定",
+            "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            "inputs": "η_arch=59.1%, η_RTL=81.6%, η_total=48.2%",
+            "result": "PASS（合法通过）",
+            "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=81.6%, eta_arch=59.1%)"
+          }
+        ]
       },
       "area_delta_pct": -40.0,
-      "eta_total_before": 0.2391,
-      "eta_total_after": 0.3984,
-      "eta_rtl_before": 0.3496,
-      "eta_rtl_after": 0.5826,
+      "eta_total_before": 0.2893,
+      "eta_total_after": 0.4822,
+      "eta_rtl_before": 0.4895,
+      "eta_rtl_after": 0.8159,
       "status": "PASS",
       "expected_status": "PASS",
       "matches_expected": true
@@ -978,17 +1698,31 @@
         },
         "timing": {
           "clk_period_ps": 1000.0,
-          "t_eff_ps": 700.0,
-          "l_max_safe": 23.33,
+          "t_eff_ps": 1000.0,
+          "l_max_safe": 33.33,
           "wns_ps": 0.0,
           "logic_levels": 24,
           "tmin_actual_ps": 1000.0,
           "tmin_ss_est_ps": 1710.0,
           "f_max_ghz": 1.0,
           "bottleneck_flags": [
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
-          ]
+          ],
+          "vt_tier": "SVT",
+          "effective_gate_delay_ps": 30.0,
+          "use_signoff_margin": false,
+          "signoff_margin_ps": 0.0,
+          "r2r_t_eff_ps": 1000.0,
+          "r2r_l_max_safe": 33.33,
+          "r2r_t_eff_with_margin_ps": 700.0,
+          "r2r_l_max_with_margin": 23.33,
+          "r2r_wns_ps": 0.0,
+          "io_delay_ps": 0.0,
+          "io_su_delay_ps": 300.0,
+          "io_t_eff_ps": 700.0,
+          "io_l_max_safe": 23.33,
+          "io_wns_ps": -500.0
         },
         "guardrail": {
           "status": "ARCH_MISMATCH",
@@ -998,12 +1732,62 @@
           ],
           "warnings": [
             "out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T)",
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
           ]
         },
         "power_mw": 93.61,
-        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction.",
+        "calculations": [
+          {
+            "group": "area",
+            "title": "Little's Law 最小延迟隐藏缓存",
+            "formula": "D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B",
+            "inputs": "InCh要求≥24深(当前32)，OutCh要求≥33深(当前32)",
+            "result": "物理最小 57 KiB / 微架构配置 64 KiB",
+            "explain": "单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。"
+          },
+          {
+            "group": "area",
+            "title": "Payload 存储介质与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+          },
+          {
+            "group": "throughput",
+            "title": "6 条带宽天花板取最小值",
+            "formula": "Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发)",
+            "inputs": "wostd=32, OutCh_pbuf=32, TaskQ=2, Mmem延迟=30/30T",
+            "result": "16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T",
+            "explain": "大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。"
+          },
+          {
+            "group": "timing",
+            "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+            "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+            "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps",
+            "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+          },
+          {
+            "group": "timing",
+            "title": "IO / 边界路径 vs 全局时序对比",
+            "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+            "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
+            "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "guardrail",
+            "title": "四档防作弊护栏判定",
+            "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            "inputs": "η_arch=34.0%, η_RTL=93.2%, η_total=31.7%",
+            "result": "ARCH_MISMATCH（架构/存储介质错配）",
+            "explain": "eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required)"
+          }
+        ]
       },
       "candidate": {
         "module_id": "DTE",
@@ -1090,17 +1874,31 @@
         },
         "timing": {
           "clk_period_ps": 1000.0,
-          "t_eff_ps": 700.0,
-          "l_max_safe": 23.33,
+          "t_eff_ps": 1000.0,
+          "l_max_safe": 33.33,
           "wns_ps": 0.0,
           "logic_levels": 24,
           "tmin_actual_ps": 1000.0,
           "tmin_ss_est_ps": 1710.0,
           "f_max_ghz": 1.0,
           "bottleneck_flags": [
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
-          ]
+          ],
+          "vt_tier": "SVT",
+          "effective_gate_delay_ps": 30.0,
+          "use_signoff_margin": false,
+          "signoff_margin_ps": 0.0,
+          "r2r_t_eff_ps": 1000.0,
+          "r2r_l_max_safe": 33.33,
+          "r2r_t_eff_with_margin_ps": 700.0,
+          "r2r_l_max_with_margin": 23.33,
+          "r2r_wns_ps": 0.0,
+          "io_delay_ps": 0.0,
+          "io_su_delay_ps": 300.0,
+          "io_t_eff_ps": 700.0,
+          "io_l_max_safe": 23.33,
+          "io_wns_ps": -500.0
         },
         "guardrail": {
           "status": "PASS",
@@ -1109,12 +1907,62 @@
             "Legal implementation within Tier-1 guardrail (eta_rtl=93.4%, eta_arch=89.3%)"
           ],
           "warnings": [
-            "DEEP_LOGIC_LEVELS (24 > safe 23.3)",
+            "R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps)",
             "SS600_WNS_ALERT (-500.0 ps)"
           ]
         },
         "power_mw": 93.61,
-        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction."
+        "notes": "TT DC 777.4k um2 (SS600 833.5k, WNS -500ps). 64KB FF payload buffers dominate area; FF->SRAM is the only legal path to large area reduction.",
+        "calculations": [
+          {
+            "group": "area",
+            "title": "Little's Law 最小延迟隐藏缓存",
+            "formula": "D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B",
+            "inputs": "InCh要求≥24深(当前32)，OutCh要求≥33深(当前33)",
+            "result": "物理最小 57 KiB / 微架构配置 65 KiB",
+            "explain": "单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。"
+          },
+          {
+            "group": "area",
+            "title": "Payload 存储介质与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=sram (0.22 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "result": "A_phys=246.2k µm², A_arch=275.6k µm², A_DC=295.0k µm² (η_RTL=93.4%)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+          },
+          {
+            "group": "throughput",
+            "title": "6 条带宽天花板取最小值",
+            "formula": "Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发)",
+            "inputs": "wostd=32, OutCh_pbuf=33, TaskQ=2, Mmem延迟=30/30T",
+            "result": "16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T",
+            "explain": "大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。"
+          },
+          {
+            "group": "timing",
+            "title": "R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））",
+            "formula": "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            "inputs": "T_clk=1000ps, margin=0ps, SVT t_gate=30ps（若扣300ps余量: 700ps → 23.3级）",
+            "result": "T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps",
+            "explain": "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+          },
+          {
+            "group": "timing",
+            "title": "IO / 边界路径 vs 全局时序对比",
+            "formula": "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
+            "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
+            "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "guardrail",
+            "title": "四档防作弊护栏判定",
+            "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            "inputs": "η_arch=89.3%, η_RTL=93.4%, η_total=83.5%",
+            "result": "PASS（合法通过）",
+            "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=93.4%, eta_arch=89.3%)"
+          }
+        ]
       },
       "area_delta_pct": -62.05,
       "eta_total_before": 0.3167,

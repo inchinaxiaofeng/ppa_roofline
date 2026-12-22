@@ -67,6 +67,20 @@ class TimingResult:
     tmin_ss_est_ps: Optional[float]
     f_max_ghz: Optional[float]
     bottleneck_flags: List[str] = field(default_factory=list)
+    vt_tier: str = "SVT"
+    effective_gate_delay_ps: float = 30.0
+    use_signoff_margin: bool = False
+    signoff_margin_ps: float = 0.0
+    r2r_t_eff_ps: float = 1000.0
+    r2r_l_max_safe: float = 33.33
+    r2r_t_eff_with_margin_ps: float = 700.0
+    r2r_l_max_with_margin: float = 23.33
+    r2r_wns_ps: Optional[float] = None
+    io_delay_ps: float = 0.0
+    io_su_delay_ps: float = 0.0
+    io_t_eff_ps: float = 1000.0
+    io_l_max_safe: float = 33.33
+    io_wns_ps: Optional[float] = None
 
 
 @dataclass
@@ -91,6 +105,7 @@ class ModuleEvaluation:
     guardrail: GuardrailResult
     power_mw: Optional[float] = None
     notes: str = ""
+    calculations: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -223,20 +238,57 @@ def evaluate_rv_dispatch(
     }
 
 
+def _resolve_vt_tier(actuals: Dict[str, Any], tech: Dict[str, Any]) -> Tuple[str, float]:
+    """Resolve VT tier name and effective single-gate delay (ps) from tech_lib.vt_tiers."""
+    raw_tier = str(actuals.get("vt_tier", "SVT")).strip() or "SVT"
+    vt_tiers = tech.get("vt_tiers") or {}
+    default_gate = float(tech.get("ss_gate_delay_ps", 30.0))
+    for k, v in vt_tiers.items():
+        if k.upper() == raw_tier.upper() and isinstance(v, dict):
+            return k, float(v.get("gate_delay_ps", default_gate))
+    return raw_tier.upper(), default_gate
+
+
 def evaluate_timing(actuals: Dict[str, Any], tech: Dict[str, Any], module_id: str) -> TimingResult:
-    """Compute effective timing window, safe logic level ceiling, and bottleneck flags."""
+    """Compute R2R vs IO timing windows, VT-aware safe logic ceiling, and bottleneck flags."""
     clk_ps = float(tech.get("clk_period_ps", 1000.0))
-    su_ps = float(actuals.get("su_delay_ps", tech.get("signoff_su_ps", 300.0)))
-    io_ps = float(actuals.get("io_delay_ps", 0.0))
-    gate_ps = float(tech.get("ss_gate_delay_ps", 30.0))
+    vt_tier, gate_ps = _resolve_vt_tier(actuals, tech)
     ss_over_tt = float(tech.get("corner_tmin_ss_over_tt", 1.71))
 
-    t_eff_ps = clk_ps - su_ps - io_ps
+    use_margin = bool(actuals.get("use_signoff_margin", False))
+    raw_signoff_margin = float(tech.get("r2r_signoff_margin_ps", tech.get("signoff_su_ps", 300.0)))
+    margin_ps = raw_signoff_margin if use_margin else 0.0
+
+    r2r_t_eff_ps = clk_ps - margin_ps
+    r2r_l_max_safe = r2r_t_eff_ps / gate_ps if gate_ps > 0 else 0.0
+    r2r_t_eff_with_margin_ps = clk_ps - raw_signoff_margin
+    r2r_l_max_with_margin = r2r_t_eff_with_margin_ps / gate_ps if gate_ps > 0 else 0.0
+
+    io_ps = float(actuals.get("io_delay_ps", 0.0))
+    io_su_ps = float(
+        actuals.get(
+            "io_su_delay_ps",
+            actuals.get("su_delay_ps", 0.0) if io_ps > 0 else 0.0,
+        )
+    )
+    io_t_eff_ps = clk_ps - io_ps - io_su_ps
+    io_l_max_safe = io_t_eff_ps / gate_ps if gate_ps > 0 else 0.0
+
+    t_eff_ps = io_t_eff_ps if io_ps > 0 else r2r_t_eff_ps
     l_max_safe = t_eff_ps / gate_ps if gate_ps > 0 else 0.0
 
     wns_ps = actuals.get("wns_ps")
     logic_levels = actuals.get("logic_levels")
     corner = str(actuals.get("corner", "ss_cold")).lower()
+
+    r2r_wns_raw = actuals.get("r2r_wns_ps")
+    io_wns_raw = actuals.get("io_wns_ps")
+    r2r_wns_ps: Optional[float] = float(r2r_wns_raw) if r2r_wns_raw is not None else (
+        float(wns_ps) if (wns_ps is not None and io_ps == 0.0) else None
+    )
+    io_wns_ps: Optional[float] = float(io_wns_raw) if io_wns_raw is not None else (
+        float(wns_ps) if (wns_ps is not None and io_ps > 0.0) else None
+    )
 
     tmin_actual_ps: Optional[float] = None
     tmin_ss_est_ps: Optional[float] = None
@@ -253,6 +305,9 @@ def evaluate_timing(actuals: Dict[str, Any], tech: Dict[str, Any], module_id: st
             flags.append(f"SEVERE_WNS ({wns_ps:.1f} ps < -300 ps gate)")
         elif wns_ps < 0.0:
             flags.append(f"MINOR_WNS ({wns_ps:.1f} ps)")
+
+    if r2r_wns_ps is not None and io_wns_ps is not None and abs(io_wns_ps - r2r_wns_ps) >= 150.0:
+        flags.append(f"R2R_vs_BOUNDARY_GAP (R2R={r2r_wns_ps:.1f} ps vs IO/Boundary={io_wns_ps:.1f} ps)")
 
     if logic_levels is not None:
         logic_levels = int(logic_levels)
@@ -278,6 +333,20 @@ def evaluate_timing(actuals: Dict[str, Any], tech: Dict[str, Any], module_id: st
         tmin_ss_est_ps=round(tmin_ss_est_ps, 2) if tmin_ss_est_ps is not None else None,
         f_max_ghz=round(f_max_ghz, 3) if f_max_ghz is not None else None,
         bottleneck_flags=flags,
+        vt_tier=vt_tier,
+        effective_gate_delay_ps=round(gate_ps, 2),
+        use_signoff_margin=use_margin,
+        signoff_margin_ps=round(margin_ps, 2),
+        r2r_t_eff_ps=round(r2r_t_eff_ps, 2),
+        r2r_l_max_safe=round(r2r_l_max_safe, 2),
+        r2r_t_eff_with_margin_ps=round(r2r_t_eff_with_margin_ps, 2),
+        r2r_l_max_with_margin=round(r2r_l_max_with_margin, 2),
+        r2r_wns_ps=r2r_wns_ps,
+        io_delay_ps=round(io_ps, 2),
+        io_su_delay_ps=round(io_su_ps, 2),
+        io_t_eff_ps=round(io_t_eff_ps, 2),
+        io_l_max_safe=round(io_l_max_safe, 2),
+        io_wns_ps=io_wns_ps,
     )
 
 
@@ -341,6 +410,75 @@ def classify_guardrail(
     )
 
 
+def _calc_step(
+    group: str,
+    title: str,
+    formula: str,
+    inputs: str,
+    result: str,
+    explain: str,
+) -> Dict[str, str]:
+    """Create a structured plain-Chinese derivation step for UI/reports."""
+    return {
+        "group": group,
+        "title": title,
+        "formula": formula,
+        "inputs": inputs,
+        "result": result,
+        "explain": explain,
+    }
+
+
+def _append_timing_and_guardrail_calcs(
+    calcs: List[Dict[str, str]],
+    area: AreaResult,
+    timing: TimingResult,
+    guardrail: GuardrailResult,
+) -> None:
+    """Append shared plain-Chinese timing (R2R vs IO + VT) and guardrail derivation steps."""
+    r2r_wns_txt = "—" if timing.r2r_wns_ps is None else f"{timing.r2r_wns_ps:.1f} ps"
+    io_wns_txt = "—" if timing.io_wns_ps is None else f"{timing.io_wns_ps:.1f} ps"
+    margin_mode = f"扣 {timing.signoff_margin_ps:.0f} ps 余量" if timing.use_signoff_margin else "纯 1000 ps（未扣余量）"
+    calcs.append(
+        _calc_step(
+            "timing",
+            f"R2R 寄存器间路径预算（{timing.vt_tier} · {margin_mode}）",
+            "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+            f"T_clk={timing.clk_period_ps:.0f}ps, margin={timing.signoff_margin_ps:.0f}ps, "
+            f"{timing.vt_tier} t_gate={timing.effective_gate_delay_ps:.0f}ps"
+            f"（若扣300ps余量: {timing.r2r_t_eff_with_margin_ps:.0f}ps → {timing.r2r_l_max_with_margin:.1f}级）",
+            f"T_eff,R2R={timing.r2r_t_eff_ps:.0f}ps, L_max={timing.r2r_l_max_safe:.1f}级, R2R WNS={r2r_wns_txt}",
+            "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。",
+        )
+    )
+    calcs.append(
+        _calc_step(
+            "timing",
+            "IO / 边界路径 vs 全局时序对比",
+            "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+            f"IO={timing.io_delay_ps:.0f}ps, SU={timing.io_su_delay_ps:.0f}ps, t_gate={timing.effective_gate_delay_ps:.0f}ps",
+            f"T_eff,IO={timing.io_t_eff_ps:.0f}ps (L_max,IO={timing.io_l_max_safe:.1f}级), IO/全局 WNS={io_wns_txt}",
+            "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。",
+        )
+    )
+    status_zh = {
+        "PASS": "合法通过",
+        "OPTIMIZE_HIGH": "高 ROI 合法优化空间",
+        "ARCH_MISMATCH": "架构/存储介质错配",
+        "CHEAT_ALERT": "防作弊告警（违规）",
+    }.get(guardrail.status, guardrail.status)
+    calcs.append(
+        _calc_step(
+            "guardrail",
+            "四档防作弊护栏判定",
+            "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+            f"η_arch={area.eta_arch * 100:.1f}%, η_RTL={area.eta_rtl * 100:.1f}%, η_total={area.eta_total * 100:.1f}%",
+            f"{guardrail.status}（{status_zh}）",
+            guardrail.reasons[0] if guardrail.reasons else status_zh,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # Per-Archetype Evaluators
 # ---------------------------------------------------------------------------
@@ -359,8 +497,26 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
     a_comb = float(tech["a_comb"])
 
     a_seq_min = baseline_state_bits * a_ff
-    a_comb_phys = float(spec["comb_cells_phys"]) * a_comb
-    a_comb_arch = float(spec["comb_cells_arch"]) * a_comb
+    base_comb_phys = float(spec["comb_cells_phys"]) * a_comb
+    base_comb_arch = float(spec["comb_cells_arch"]) * a_comb
+
+    same_cycle_cont = bool(spec.get("same_cycle_contention", True))
+    num_users = int(spec["num_users"])
+    lut_ports = int(spec.get("lut_lookup_ports", int(spec.get("num_frontends", 3)) + 1))
+    ack_channels = int(spec.get("ack_channels", 6))
+
+    if same_cycle_cont:
+        cont_phys = num_users * lut_ports * float(spec.get("contention_cells_per_user_port_phys", 320)) * a_comb
+        cont_arch = (
+            num_users * lut_ports * float(spec.get("contention_cells_per_user_port_arch", 750))
+            + ack_channels * float(spec.get("ack_arbitration_cells_arch", 1500))
+        ) * a_comb
+    else:
+        cont_phys = 0.0
+        cont_arch = 0.0
+
+    a_comb_phys = base_comb_phys + cont_phys
+    a_comb_arch = base_comb_arch + cont_arch
 
     a_phys = a_seq_min + a_comb_phys
     a_arch = a_seq_min + a_comb_arch
@@ -386,6 +542,11 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
             "state_bits_min": baseline_state_bits,
             "state_bits_actual": actual_state_bits,
             "a_seq_min_um2": round(a_seq_min, 2),
+            "a_comb_base_phys_um2": round(base_comb_phys, 2),
+            "a_comb_base_arch_um2": round(base_comb_arch, 2),
+            "a_comb_contention_phys_um2": round(cont_phys, 2),
+            "a_comb_contention_arch_um2": round(cont_arch, 2),
+            "same_cycle_contention": same_cycle_cont,
             "a_comb_phys_um2": round(a_comb_phys, 2),
             "a_comb_arch_um2": round(a_comb_arch, 2),
         },
@@ -394,9 +555,9 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
     trig_lat = int(spec.get("trigger_latency_cycles", 5))
     throughput = ThroughputResult(
         summary=f"Control-plane scheduler: {spec['num_users']} streams, {spec['num_tasks']} Task LUT, {trig_lat}T trigger latency into DTE InCh.",
-        ceilings={"trigger_latency_cycles": trig_lat, "ack_channels": spec.get("ack_channels", 6)},
+        ceilings={"trigger_latency_cycles": trig_lat, "ack_channels": ack_channels},
         active_bottleneck="combinational_depth_and_trigger_latency",
-        metrics={"num_users": spec["num_users"], "num_tasks": spec["num_tasks"]},
+        metrics={"num_users": spec["num_users"], "num_tasks": spec["num_tasks"], "lut_lookup_ports": lut_ports},
     )
 
     timing = evaluate_timing(actuals, tech, module_id)
@@ -420,6 +581,55 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "状态触发器底线 A_seq,min",
+            "A_seq,min = Σ(状态位) × a_ff_gated",
+            f"{baseline_state_bits:,} bits × {a_ff:.2f} µm²/bit",
+            f"{fmt_area(a_seq_min)}",
+            "16 路并发流映射、64 项 Task LUT 与双 ACK 配对必须保留的状态寄存器面积。",
+        ),
+        _calc_step(
+            "area",
+            "基础译码与年龄仲裁组合逻辑",
+            "A_comb,base = comb_cells × a_comb",
+            f"物理 {int(spec['comb_cells_phys']):,} cells / 架构 {int(spec['comb_cells_arch']):,} cells × {a_comb:.2f} µm²",
+            f"物理 {fmt_area(base_comb_phys)} / 架构 {fmt_area(base_comb_arch)}",
+            "16 路年龄优先级选择、64 项 LUT 译码与 Credit 记账的基础组合电路。",
+        ),
+        _calc_step(
+            "area",
+            "同拍并发竞争与 6 路 ACK 仲裁开销",
+            "A_cont,arch = (N_user × N_port × c_user + N_ack × c_ack) × a_comb",
+            (
+                f"开启同拍竞争：{num_users}流 × {lut_ports}口 × {int(spec.get('contention_cells_per_user_port_arch', 750))} + "
+                f"{ack_channels}ACK × {int(spec.get('ack_arbitration_cells_arch', 1500))}"
+                if same_cycle_cont
+                else "已关闭同拍并发竞争项（退化为纯基础组合逻辑）"
+            ),
+            f"物理 {fmt_area(cont_phys)} / 架构 {fmt_area(cont_arch)}",
+            "多前端同拍查表并发冲突检测与 6 通道完成 ACK 归并，使 TS 微架构底线从 41.3k 抬升到 57.8k µm²。",
+        ),
+        _calc_step(
+            "area",
+            "四层面积汇总与效率 η",
+            "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)}, A_FP={fmt_area(a_fp_bound)}",
+            f"η_RTL={eta_rtl * 100:.1f}%, η_total={eta_total * 100:.1f}%",
+            "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。",
+        ),
+        _calc_step(
+            "throughput",
+            "控制面触发延迟约束",
+            "T_trigger = 5 拍（直连 DTE InCh 最小缓存地板）",
+            f"{num_users} streams, {spec['num_tasks']} Task LUT, {lut_ports} LUT ports, {ack_channels} ACK",
+            f"{trig_lat}T 触发链路延迟",
+            "TS 发出调度触发到 DTE 启动搬运需经 5 拍链路，直接计入 DTE Little's Law 最小深度。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg["name"],
@@ -433,6 +643,7 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -635,6 +846,34 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "Little's Law 最小延迟隐藏缓存",
+            "D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B",
+            f"InCh要求≥{d_in_min}深(当前{in_depth})，OutCh要求≥{d_out_min}深(当前{out_depth})",
+            f"物理最小 {min_payload_bits / 8192:.0f} KiB / 微架构配置 {cfg_payload_bits / 8192:.0f} KiB",
+            "单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。",
+        ),
+        _calc_step(
+            "area",
+            "Payload 存储介质与四层面积",
+            "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
+            f"介质={storage_type} ({a_payload_arch_density:.2f} µm²/b), Ctrl={fmt_area(ctrl_ff_um2)}, Xbar={fmt_area(xbar_arch_um2)}",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%)",
+            "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。",
+        ),
+        _calc_step(
+            "throughput",
+            "6 条带宽天花板取最小值",
+            "Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发)",
+            f"wostd={wostd_depth}, OutCh_pbuf={out_depth}, TaskQ={inch_q}, Mmem延迟={mmem_wr_lat}/{mmem_rd_lat}T",
+            f"16KB Mmem={op_points['mmem_wr_wostd32']['effective_bw_bpc']:.2f} B/T；4KB Mmem={op_points['inch_taskq2_4kb_mmem']['effective_bw_bpc']:.1f} B/T",
+            "大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg["name"],
@@ -648,6 +887,7 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -732,6 +972,34 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）",
+            "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180",
+            f"共 {sram_bits // 8:,} B (8 颗小 Bank 宏) vs 合并物理密度 0.180 µm²/b",
+            f"A_sram_lef={fmt_area(a_sram_lef)}（占 DC {a_sram_lef / a_dc * 100:.1f}%），物理下界={fmt_area(a_sram_phys)}",
+            "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。",
+        ),
+        _calc_step(
+            "area",
+            "标量核逻辑 + SRAM 四层总面积",
+            "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k",
+            f"单核 DC={fmt_area(a_dc)}（3 核合计 {fmt_area(a_dc * int(cfg.get('instance_count', 1)))}）",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, η_RTL={eta_rtl * 100:.1f}%",
+            "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐。",
+        ),
+        _calc_step(
+            "throughput",
+            "单线程 DSAW 指令派发上限",
+            "Θ_RV = Packet_Bytes / (T_setup + c_wr × n_writes)",
+            f"7,168B 包, setup={setup:.0f}T, {int(n_wr)}次写 × {c_fw:.1f}T/写={disp_fw['total_cycles']:.0f}T (理想旁路 {c_ideal:.1f}T/写={disp_ideal['total_cycles']:.0f}T)",
+            f"当前固件 {disp_fw['dispatch_bw_bpc']:.1f} B/T（需 ≤{max_cycles_for_full_bw:.0f}T 才喂满 256 B/T）",
+            "无 WB 旁路时 3.2 拍/写会拖慢 DTE；加写回旁路或模板化写可降到 1.0 拍/写（286.7 B/T）。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg["name"],
@@ -745,6 +1013,7 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -844,6 +1113,34 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "向量寄存器堆 VRF + MRF (64KB + 4KB)",
+            "A_sram_lef = 32×VRF(3,922) + 4×MRF(2,674)；A_sram_phys = bits × a_sram_med",
+            f"36 颗小宏合计 {sram_bits // 8192:.0f} KiB，中宏物理密度 {float(tech['a_sram_med']):.3f} µm²/b",
+            f"A_sram_lef={fmt_area(a_sram_lef)} vs 物理下界 {fmt_area(a_sram_phys)}",
+            "36 颗窄小 SRAM 宏支撑 1024b 向量并行读写，付出约 52.6k µm² 多 Bank 外围开销。",
+        ),
+        _calc_step(
+            "area",
+            "5 条向量算子流水线 + 格式控制",
+            "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt",
+            f"VALU {spec['valu_phys_um2_per_lane']:.0f}/{spec['valu_arch_um2_per_lane']:.0f}, VSFU {spec['vsfu_phys_um2_per_lane']:.0f}/{spec['vsfu_arch_um2_per_lane']:.0f}, 控制 {fmt_area(spec['ctrl_fmt_phys_um2'])}/{fmt_area(spec['ctrl_fmt_arch_um2'])}",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, 6T DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%)",
+            "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%。",
+        ),
+        _calc_step(
+            "throughput",
+            "计算-访存脊点 AI_ridge",
+            "AI_ridge = 峰值算力 (GOPS) / Cmem 单向带宽 (GB/s)",
+            f"FP32={fp32_gops:.0f} GOPS, BF16={bf16_gops:.0f} GOPS, Cmem 单向={bw_uni:.0f} GB/s (双向 {bw_bi:.0f} GB/s)",
+            f"AI_ridge = {ai_ridge_fp32:.2f} (FP32) / {ai_ridge_bf16:.2f} (BF16) Ops/Byte",
+            "VecADD/TopK 等低算术强度算子卡在 128 GB/s 带宽墙，须通过算子融合跨过脊点。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg["name"],
@@ -857,6 +1154,7 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -982,6 +1280,34 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "36 MiB Mmem SRAM LEF 与后端宏填充墙",
+            "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)",
+            f"SRAM LEF={fmt_area(a_sram_lef)}（物理极限 {fmt_area(a_sram_phys)}, η_sram={eta_sram_phys * 100:.1f}%），填充率上限 ρ_max={float(sram_fill_max) * 100:.2f}%",
+            f"A_FP,bound = {fmt_area(a_fp_bound)}（8.4×8.4 mm）",
+            "36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地。",
+        ),
+        _calc_step(
+            "area",
+            "非 SRAM 纯逻辑效率剥离（含 DW_fifo 42%）",
+            "η_logic_total = A_logic_phys / A_logic_dc；η_logic_RTL = A_logic_arch / A_logic_dc",
+            f"A_logic_phys={fmt_area(a_logic_phys)}, A_logic_arch={fmt_area(a_logic_arch)}, A_logic_dc={fmt_area(a_logic_dc)}",
+            f"η_logic_RTL={eta_logic_rtl * 100:.1f}%, η_logic_total={eta_logic_total * 100:.1f}%（整体表观 η_total={eta_total * 100:.1f}%）",
+            "大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%，DW_fifo 是头号压缩靶点。",
+        ),
+        _calc_step(
+            "throughput",
+            "Batch=1 LLM Decode 精确 Ridge 对齐",
+            "所需权重带宽 = MAC/T × weight_bytes 与 Mmem 8,192 B/T 比对",
+            "W16A16: 4096×2B=8192 B/T；W8A8: 8192×1B=8192 B/T；W4A8: 16384×0.5B=8192 B/T",
+            "三档精度均为 100% 精确 Ridge 匹配（8.19 / 16.38 / 32.77 TOPS）",
+            f"MAC 算力墙与 8 TB/s Mmem 带宽墙在 Batch=1 时精准交汇；Cmem 最小原语仅耗 {cmem_rd_cycles:.2f}T 读 / {cmem_wr_cycles:.2f}T 写。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg["name"],
@@ -995,6 +1321,7 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -1084,6 +1411,26 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "1 MiB Data SRAM vs 32 KiB Scale FF 介质失配",
+            "膨胀倍数 = Scale_FF 实测面积 (4.02 µm²/b) / SRAM 物理下界 (0.22 µm²/b)",
+            f"Data SRAM={fmt_area(a_sram_lef)} (1 MiB) vs Scale FF={fmt_area(ff_actual_total)} (32 KiB) vs SRAM底线={fmt_area(ff_phys_total)}",
+            f"Scale FF 膨胀 {max_ff_over_sram:.1f}×（几乎等于 32 倍容量的 Data SRAM！）",
+            "1024 深阵列强行用 FF 会触发巨大的译码与多路选择树，换成紧凑 SRAM 可立省 ~1.00 mm²。",
+        ),
+        _calc_step(
+            "throughput",
+            "存储子系统带宽与容量参考",
+            "Data SRAM 64×1024×138b + Scale 8×1024×32b",
+            f"Data SRAM={sram_bits // 8192:,} KiB, Scale FF 阈值={max_ratio:.1f}×",
+            f"实测 {max_ff_over_sram:.1f}× 触发 ARCH_MISMATCH 交叉验证",
+            "用作校准整个 PPA Roofline 存储密度模型可信度的教科书级对照样本。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg["name"],
@@ -1097,6 +1444,7 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -1187,6 +1535,30 @@ def evaluate_generic(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) 
         warnings=warnings,
     )
 
+    calcs: List[Dict[str, str]] = [
+        _calc_step(
+            "area",
+            "通用四层面积模型（JSON 参数驱动）",
+            "A_tier = A_sram + FF_bits×密度 + Comb_cells×0.29 + Datapath",
+            f"SRAM={sram_bits // 8:,}B, FF={ff_bits:,}b, Comb={int(spec.get('comb_cells_arch', spec.get('comb_cells_phys', 0))):,}, DP={fmt_area(dp_arch)}",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)}, A_FP={fmt_area(a_fp_bound)}",
+            "任何新模块只需填写存储、触发器、组合单元与数据通路面积，即可自动套用 12nm 四层护栏。",
+        ),
+        _calc_step(
+            "throughput",
+            "通用算力-带宽脊点",
+            "AI_ridge = peak_ops_per_cycle / mem_bw_bytes_per_cycle",
+            (
+                f"Peak={peak_ops} Ops/T, BW={mem_bw} B/T"
+                if peak_ops is not None and mem_bw is not None and float(mem_bw) > 0
+                else "未配置 peak_ops_per_cycle / mem_bw_bytes_per_cycle（纯控制/存储类模块）"
+            ),
+            summary,
+            "算术强度低于 AI_ridge 时受限于访存带宽，高于 AI_ridge 时受限于算力流水线。",
+        ),
+    ]
+    _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
+
     return ModuleEvaluation(
         module_id=module_id,
         name=cfg.get("name", module_id),
@@ -1200,6 +1572,7 @@ def evaluate_generic(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) 
         guardrail=guardrail,
         power_mw=actuals.get("power_mw"),
         notes=actuals.get("notes", ""),
+        calculations=calcs,
     )
 
 
@@ -1354,25 +1727,28 @@ def render_markdown(
     lines.append("## 1. Module Efficiency & Guardrail Summary")
     lines.append("")
     lines.append(
-        "| Module | Archetype | Tier-0 $A_{\\text{phys}}$ | Tier-1 $A_{\\text{arch}}$ | DC $A_{\\text{DC}}$ | "
-        "FP Bound | $\\eta_{\\text{arch}}$ | $\\eta_{\\text{RTL}}$ | $\\eta_{\\text{total}}$ | WNS / Levels | Guardrail |"
+        "| Module | Archetype | VT | Tier-0 $A_{\\text{phys}}$ | Tier-1 $A_{\\text{arch}}$ | DC $A_{\\text{DC}}$ | "
+        "FP Bound | $\\eta_{\\text{arch}}$ | $\\eta_{\\text{RTL}}$ | $\\eta_{\\text{total}}$ | R2R / IO WNS / Levels | Guardrail |"
     )
-    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|")
 
     for m in modules:
         tag = f"*{m.module_id} (ref)*" if m.is_reference else f"**{m.module_id}**"
+        r2r_str = "—" if m.timing.r2r_wns_ps is None else f"{m.timing.r2r_wns_ps:.1f}"
+        io_str = "—" if m.timing.io_wns_ps is None else f"{m.timing.io_wns_ps:.1f}"
         wns_str = "—" if m.timing.wns_ps is None else f"{m.timing.wns_ps:.1f} ps"
+        wns_detail = f"R2R {r2r_str} / IO {io_str} ps" if (m.timing.r2r_wns_ps is not None or m.timing.io_wns_ps is not None) else wns_str
         lvl_str = "—" if m.timing.logic_levels is None else f"{m.timing.logic_levels}L"
         lines.append(
-            f"| {tag} | `{m.archetype}` | {fmt_area(m.area.a_phys_um2)} | {fmt_area(m.area.a_arch_um2)} | "
+            f"| {tag} | `{m.archetype}` | `{m.timing.vt_tier}` | {fmt_area(m.area.a_phys_um2)} | {fmt_area(m.area.a_arch_um2)} | "
             f"{fmt_area(m.area.a_dc_um2)} | {fmt_area(m.area.a_fp_bound_um2)} | "
             f"{fmt_pct(m.area.eta_arch)} | **{fmt_pct(m.area.eta_rtl)}** | {fmt_pct(m.area.eta_total)} | "
-            f"{wns_str} / {lvl_str} | `{m.guardrail.status}` |"
+            f"{wns_detail} / {lvl_str} | `{m.guardrail.status}` |"
         )
         if m.archetype == "matrix_dsa" and "eta_logic_total" in m.area.breakdown:
             bd = m.area.breakdown
             lines.append(
-                f"| &nbsp;&nbsp;↳ **MU (Logic-only)** | `non-SRAM` | {fmt_area(bd['a_logic_phys_um2'])} | "
+                f"| &nbsp;&nbsp;↳ **MU (Logic-only)** | `non-SRAM` | `{m.timing.vt_tier}` | {fmt_area(bd['a_logic_phys_um2'])} | "
                 f"{fmt_area(bd['a_logic_arch_um2'])} | {fmt_area(bd['a_logic_dc_um2'])} | — | "
                 f"{fmt_pct(bd['eta_logic_arch'])} | **{fmt_pct(bd['eta_logic_rtl'])}** | "
                 f"**{fmt_pct(bd['eta_logic_total'])}** | — | `OPTIMIZE_LOGIC` |"
@@ -1398,16 +1774,25 @@ def render_markdown(
             f"$\\eta_{{\\text{{total}}}}$ = {fmt_pct(m.area.eta_total)})"
         )
         lines.append(f"- **Throughput / BW Roofline**: {m.throughput.summary}")
+        r2r_wns_lbl = "—" if m.timing.r2r_wns_ps is None else f"{m.timing.r2r_wns_ps:.1f} ps"
+        io_wns_lbl = "—" if m.timing.io_wns_ps is None else f"{m.timing.io_wns_ps:.1f} ps"
         lines.append(
-            f"- **Timing Ceiling**: $T_{{\\text{{eff}}}}$ = {m.timing.t_eff_ps:.0f} ps, "
-            f"$L_{{\\max}}$ ≈ {m.timing.l_max_safe:.1f} levels"
-            + (f", $f_{{\\max}}$ = {m.timing.f_max_ghz:.2f} GHz" if m.timing.f_max_ghz else "")
-            + (f", Flags: {', '.join(m.timing.bottleneck_flags)}" if m.timing.bottleneck_flags else ", Flags: none")
+            f"- **Timing Ceiling (`{m.timing.vt_tier}`, {m.timing.effective_gate_delay_ps:.0f} ps/L)**: "
+            f"Active $T_{{\\text{{eff}}}}$ = {m.timing.t_eff_ps:.0f} ps ($L_{{\\max}}$ ≈ {m.timing.l_max_safe:.1f}L) | "
+            f"R2R = {m.timing.r2r_t_eff_ps:.0f} ps ({m.timing.r2r_l_max_safe:.1f}L, WNS {r2r_wns_lbl}; "
+            f"w/ 300ps margin: {m.timing.r2r_t_eff_with_margin_ps:.0f} ps / {m.timing.r2r_l_max_with_margin:.1f}L) | "
+            f"IO = {m.timing.io_t_eff_ps:.0f} ps ({m.timing.io_l_max_safe:.1f}L, WNS {io_wns_lbl})"
+            + (f" | $f_{{\\max}}$ = {m.timing.f_max_ghz:.2f} GHz" if m.timing.f_max_ghz else "")
+            + (f" | Flags: {', '.join(m.timing.bottleneck_flags)}" if m.timing.bottleneck_flags else " | Flags: none")
         )
         if m.power_mw is not None:
             lines.append(f"- **Power Anchor**: **{m.power_mw:.2f} mW**")
         if m.guardrail.warnings:
             lines.append(f"- **Warnings**: {'; '.join(m.guardrail.warnings)}")
+        if m.calculations:
+            lines.append("- **Derivation Summary**:")
+            for step in m.calculations:
+                lines.append(f"  - `{step['title']}`: {step['formula']} → **{step['result']}** ({step['explain']})")
         if m.archetype == "dma":
             lines.append("")
             lines.append("  | DTE Operating Point | Effective BW (B/T) | Active Ceiling |")

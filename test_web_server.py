@@ -175,6 +175,44 @@ class TestWebServerAPI(unittest.TestCase):
         status, _, _ = self._request("POST", "/api/evaluate", {"area_um2": 50000})
         self.assertEqual(status, 400)
 
+    def test_evaluate_actuals_overrides_and_ts_contention(self) -> None:
+        status, _, raw = self._request(
+            "POST",
+            "/api/evaluate",
+            {
+                "module": "TS",
+                "actuals_overrides": {"vt_tier": "LVT", "use_signoff_margin": True},
+                "spec_overrides": {"same_cycle_contention": False},
+            },
+        )
+        self.assertEqual(status, 200)
+        res = json.loads(raw.decode("utf-8"))
+        cand = res["candidate"]
+        self.assertEqual(cand["timing"]["vt_tier"], "LVT")
+        self.assertEqual(cand["timing"]["effective_gate_delay_ps"], 24.0)
+        self.assertTrue(cand["timing"]["use_signoff_margin"])
+        self.assertEqual(cand["timing"]["t_eff_ps"], 700.0)
+        self.assertAlmostEqual(cand["timing"]["l_max_safe"], 700.0 / 24.0, places=2)
+        self.assertAlmostEqual(cand["area"]["a_arch_um2"] / 1e3, 41.28, places=1)
+        self.assertGreaterEqual(len(cand["calculations"]), 5)
+        self.assertEqual(res["delta"]["t_eff_ps"], -300.0)
+
+        # Invalid actuals_overrides type -> 400
+        status, _, _ = self._request(
+            "POST",
+            "/api/evaluate",
+            {"module": "TS", "actuals_overrides": ["bad"]},
+        )
+        self.assertEqual(status, 400)
+
+        # Invalid dc_area_um2 inside actuals_overrides -> 400
+        status, _, _ = self._request(
+            "POST",
+            "/api/evaluate",
+            {"module": "TS", "actuals_overrides": {"dc_area_um2": -10}},
+        )
+        self.assertEqual(status, 400)
+
     # -- POST /api/dte-sweep -------------------------------------------------
 
     def test_dte_sweep_mmem_cmem_and_cheat_alert(self) -> None:

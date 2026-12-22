@@ -19,6 +19,8 @@
     activeTab: "overview",
     ladderMode: "log", // "log" | "norm"
     selectedModule: "DTE",
+    timingPrefs: {}, // { [moduleId]: { vt_tier, use_signoff_margin, same_cycle_contention } }
+    liveModuleEval: {}, // cached /api/evaluate override results per module
     muPrecision: "W8A8",
     rvIoMode: "tight", // "tight" (0.50/0.10) | "relaxed" (0.20/0.05)
     rvCalc: { packetBytes: 7168, nWrites: 20, setupCycles: 5, wbBypass: false },
@@ -151,17 +153,47 @@
     return Math.max(sramBound, fpInf * aDc);
   }
 
+  function jsResolveVtTier(actuals, tech) {
+    const rawTier = String(actuals.vt_tier || "SVT").trim() || "SVT";
+    const vtTiers = tech.vt_tiers || {};
+    const defGate = Number(tech.ss_gate_delay_ps ?? 30);
+    for (const [k, v] of Object.entries(vtTiers)) {
+      if (k.toUpperCase() === rawTier.toUpperCase() && v && typeof v === "object") {
+        return [k, Number(v.gate_delay_ps ?? defGate)];
+      }
+    }
+    return [rawTier.toUpperCase(), defGate];
+  }
+
   function jsEvaluateTiming(actuals, tech) {
     const clk = Number(tech.clk_period_ps ?? 1000);
-    const su = Number(actuals.su_delay_ps ?? tech.signoff_su_ps ?? 300);
-    const io = Number(actuals.io_delay_ps ?? 0);
-    const gate = Number(tech.ss_gate_delay_ps ?? 30);
+    const [vtTier, gate] = jsResolveVtTier(actuals, tech);
     const ssOverTt = Number(tech.corner_tmin_ss_over_tt ?? 1.71);
-    const tEff = clk - su - io;
+
+    const useMargin = Boolean(actuals.use_signoff_margin);
+    const rawSignoff = Number(tech.r2r_signoff_margin_ps ?? tech.signoff_su_ps ?? 300);
+    const marginPs = useMargin ? rawSignoff : 0;
+
+    const r2rTEff = clk - marginPs;
+    const r2rLMax = gate > 0 ? r2rTEff / gate : 0;
+    const r2rTEffWithMargin = clk - rawSignoff;
+    const r2rLMaxWithMargin = gate > 0 ? r2rTEffWithMargin / gate : 0;
+
+    const io = Number(actuals.io_delay_ps ?? 0);
+    const ioSu = Number(actuals.io_su_delay_ps ?? (io > 0 ? (actuals.su_delay_ps ?? 0) : 0));
+    const ioTEff = clk - io - ioSu;
+    const ioLMax = gate > 0 ? ioTEff / gate : 0;
+
+    const tEff = io > 0 ? ioTEff : r2rTEff;
     const lMax = gate > 0 ? tEff / gate : 0;
+
     const wns = actuals.wns_ps != null ? Number(actuals.wns_ps) : null;
     const levels = actuals.logic_levels != null ? Math.round(Number(actuals.logic_levels)) : null;
     const corner = String(actuals.corner || "ss_cold").toLowerCase();
+
+    const r2rWns = actuals.r2r_wns_ps != null ? Number(actuals.r2r_wns_ps) : (wns != null && io === 0 ? wns : null);
+    const ioWns = actuals.io_wns_ps != null ? Number(actuals.io_wns_ps) : (wns != null && io > 0 ? wns : null);
+
     let tminActual = null;
     let tminSs = null;
     let fmax = null;
@@ -172,6 +204,9 @@
       if (tminActual > 0) fmax = 1000.0 / tminActual;
       if (wns < -300) flags.push(`SEVERE_WNS (${wns.toFixed(1)} ps < -300 ps gate)`);
       else if (wns < 0) flags.push(`MINOR_WNS (${wns.toFixed(1)} ps)`);
+    }
+    if (r2rWns != null && ioWns != null && Math.abs(ioWns - r2rWns) >= 150) {
+      flags.push(`R2R_vs_BOUNDARY_GAP (R2R=${r2rWns.toFixed(1)} ps vs IO/Boundary=${ioWns.toFixed(1)} ps)`);
     }
     if (levels != null && levels > lMax) {
       flags.push(`DEEP_LOGIC_LEVELS (${levels} > safe ${lMax.toFixed(1)})`);
@@ -196,6 +231,20 @@
       tmin_ss_est_ps: tminSs != null ? +tminSs.toFixed(2) : null,
       f_max_ghz: fmax != null ? +fmax.toFixed(3) : null,
       bottleneck_flags: flags,
+      vt_tier: vtTier,
+      effective_gate_delay_ps: +gate.toFixed(2),
+      use_signoff_margin: useMargin,
+      signoff_margin_ps: +marginPs.toFixed(2),
+      r2r_t_eff_ps: +r2rTEff.toFixed(2),
+      r2r_l_max_safe: +r2rLMax.toFixed(2),
+      r2r_t_eff_with_margin_ps: +r2rTEffWithMargin.toFixed(2),
+      r2r_l_max_with_margin: +r2rLMaxWithMargin.toFixed(2),
+      r2r_wns_ps: r2rWns,
+      io_delay_ps: +io.toFixed(2),
+      io_su_delay_ps: +ioSu.toFixed(2),
+      io_t_eff_ps: +ioTEff.toFixed(2),
+      io_l_max_safe: +ioLMax.toFixed(2),
+      io_wns_ps: ioWns,
     };
   }
 
@@ -354,6 +403,46 @@
     };
   }
 
+  function jsCalcStep(group, title, formula, inputs, result, explain) {
+    return { group, title, formula, inputs, result, explain };
+  }
+
+  function jsAppendTimingAndGuardrailCalcs(calcs, area, timing, guardrail) {
+    const r2rWnsTxt = timing.r2r_wns_ps == null ? "—" : `${timing.r2r_wns_ps.toFixed(1)} ps`;
+    const ioWnsTxt = timing.io_wns_ps == null ? "—" : `${timing.io_wns_ps.toFixed(1)} ps`;
+    const marginMode = timing.use_signoff_margin ? `扣 ${timing.signoff_margin_ps.toFixed(0)} ps 余量` : "纯 1000 ps（未扣余量）";
+    calcs.push(
+      jsCalcStep(
+        "timing",
+        `R2R 寄存器间路径预算（${timing.vt_tier} · ${marginMode}）`,
+        "T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT)",
+        `T_clk=${timing.clk_period_ps.toFixed(0)}ps, margin=${timing.signoff_margin_ps.toFixed(0)}ps, ${timing.vt_tier} t_gate=${timing.effective_gate_delay_ps.toFixed(0)}ps（若扣300ps余量: ${timing.r2r_t_eff_with_margin_ps.toFixed(0)}ps → ${timing.r2r_l_max_with_margin.toFixed(1)}级）`,
+        `T_eff,R2R=${timing.r2r_t_eff_ps.toFixed(0)}ps, L_max=${timing.r2r_l_max_safe.toFixed(1)}级, R2R WNS=${r2rWnsTxt}`,
+        "默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。"
+      )
+    );
+    calcs.push(
+      jsCalcStep(
+        "timing",
+        "IO / 边界路径 vs 全局时序对比",
+        "T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate",
+        `IO=${timing.io_delay_ps.toFixed(0)}ps, SU=${timing.io_su_delay_ps.toFixed(0)}ps, t_gate=${timing.effective_gate_delay_ps.toFixed(0)}ps`,
+        `T_eff,IO=${timing.io_t_eff_ps.toFixed(0)}ps (L_max,IO=${timing.io_l_max_safe.toFixed(1)}级), IO/全局 WNS=${ioWnsTxt}`,
+        "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+      )
+    );
+    calcs.push(
+      jsCalcStep(
+        "guardrail",
+        "四档防作弊护栏判定",
+        "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
+        `η_arch=${(area.eta_arch * 100).toFixed(1)}%, η_RTL=${(area.eta_rtl * 100).toFixed(1)}%, η_total=${(area.eta_total * 100).toFixed(1)}%`,
+        `${guardrail.status}（${statusLabelZh(guardrail.status)}）`,
+        guardrail.reasons?.[0] || statusLabelZh(guardrail.status)
+      )
+    );
+  }
+
   function jsEvaluateModule(moduleId, cfg, tech) {
     const archetype = String(cfg.archetype || "generic").toLowerCase();
     const spec = cfg.spec || {};
@@ -370,28 +459,66 @@
     const cheatReasons = [];
     const archReasons = [];
     const warnings = [...timing.bottleneck_flags];
+    const calcs = [];
 
     if (archetype === "scheduler") {
       const sb = spec.state_breakdown_bits || {};
       const baseBits = Object.values(sb).reduce((s, v) => s + Number(v), 0);
       const actBits = Number(spec.state_ff_bits ?? baseBits);
-      const aSeq = baseBits * Number(tech.a_ff_gated);
-      const aCombPhys = Number(spec.comb_cells_phys) * Number(tech.a_comb);
-      const aCombArch = Number(spec.comb_cells_arch) * Number(tech.a_comb);
+      const aFf = Number(tech.a_ff_gated);
+      const aComb = Number(tech.a_comb);
+      const aSeq = baseBits * aFf;
+      const baseCombPhys = Number(spec.comb_cells_phys) * aComb;
+      const baseCombArch = Number(spec.comb_cells_arch) * aComb;
+      const sameCont = spec.same_cycle_contention !== false;
+      const numUsers = Number(spec.num_users ?? 16);
+      const lutPorts = Number(spec.lut_lookup_ports ?? (Number(spec.num_frontends ?? 3) + 1));
+      const ackCh = Number(spec.ack_channels ?? 6);
+      const contPhys = sameCont ? numUsers * lutPorts * Number(spec.contention_cells_per_user_port_phys ?? 320) * aComb : 0;
+      const contArch = sameCont
+        ? (numUsers * lutPorts * Number(spec.contention_cells_per_user_port_arch ?? 750) + ackCh * Number(spec.ack_arbitration_cells_arch ?? 1500)) * aComb
+        : 0;
+      const aCombPhys = baseCombPhys + contPhys;
+      const aCombArch = baseCombArch + contArch;
       aPhys = aSeq + aCombPhys;
       aArch = aSeq + aCombArch;
       [aSramLef] = jsCalcSramSummary(spec.sram_macros || []);
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
-      breakdown = { state_bits_min: baseBits, state_bits_actual: actBits, a_seq_min_um2: +aSeq.toFixed(2), a_comb_phys_um2: +aCombPhys.toFixed(2), a_comb_arch_um2: +aCombArch.toFixed(2) };
+      breakdown = {
+        state_bits_min: baseBits,
+        state_bits_actual: actBits,
+        a_seq_min_um2: +aSeq.toFixed(2),
+        a_comb_base_phys_um2: +baseCombPhys.toFixed(2),
+        a_comb_base_arch_um2: +baseCombArch.toFixed(2),
+        a_comb_contention_phys_um2: +contPhys.toFixed(2),
+        a_comb_contention_arch_um2: +contArch.toFixed(2),
+        same_cycle_contention: sameCont,
+        a_comb_phys_um2: +aCombPhys.toFixed(2),
+        a_comb_arch_um2: +aCombArch.toFixed(2),
+      };
       if (actBits < Number(guard.min_state_ff_bits ?? 12000)) {
         cheatReasons.push(`state_ff_bits=${actBits} < min_state_ff_bits=${guard.min_state_ff_bits ?? 12000}`);
       }
+      const trigLat = spec.trigger_latency_cycles ?? 5;
       throughput = {
-        summary: `Control-plane scheduler: ${spec.num_users} streams, ${spec.num_tasks} Task LUT, ${spec.trigger_latency_cycles ?? 5}T trigger latency.`,
-        ceilings: { trigger_latency_cycles: spec.trigger_latency_cycles ?? 5 },
+        summary: `Control-plane scheduler: ${numUsers} streams, ${spec.num_tasks} Task LUT, ${trigLat}T trigger latency into DTE InCh.`,
+        ceilings: { trigger_latency_cycles: trigLat, ack_channels: ackCh },
         active_bottleneck: "combinational_depth_and_trigger_latency",
-        metrics: { num_users: spec.num_users, num_tasks: spec.num_tasks },
+        metrics: { num_users: numUsers, num_tasks: spec.num_tasks, lut_lookup_ports: lutPorts },
       };
+      calcs.push(
+        jsCalcStep("area", "状态触发器底线 A_seq,min", "A_seq,min = Σ(状态位) × a_ff_gated", `${baseBits.toLocaleString()} bits × ${aFf.toFixed(2)} µm²/bit`, fmtArea(aSeq), "16 路并发流映射、64 项 Task LUT 与双 ACK 配对必须保留的状态寄存器面积。"),
+        jsCalcStep("area", "基础译码与年龄仲裁组合逻辑", "A_comb,base = comb_cells × a_comb", `物理 ${Number(spec.comb_cells_phys).toLocaleString()} / 架构 ${Number(spec.comb_cells_arch).toLocaleString()} cells × ${aComb.toFixed(2)} µm²`, `物理 ${fmtArea(baseCombPhys)} / 架构 ${fmtArea(baseCombArch)}`, "16 路年龄优先级选择、64 项 LUT 译码与 Credit 记账的基础组合电路。"),
+        jsCalcStep(
+          "area",
+          "同拍并发竞争与 6 路 ACK 仲裁开销",
+          "A_cont,arch = (N_user × N_port × c_user + N_ack × c_ack) × a_comb",
+          sameCont ? `开启同拍竞争：${numUsers}流×${lutPorts}口×${spec.contention_cells_per_user_port_arch ?? 750} + ${ackCh}ACK×${spec.ack_arbitration_cells_arch ?? 1500}` : "已关闭同拍并发竞争项",
+          `物理 ${fmtArea(contPhys)} / 架构 ${fmtArea(contArch)}`,
+          "多前端同拍查表并发冲突检测与 6 通道完成 ACK 归并，使 TS 微架构底线从 41.3k 抬升到 57.8k µm²。"
+        ),
+        jsCalcStep("throughput", "控制面触发延迟约束", "T_trigger = 5 拍（直连 DTE InCh 最小缓存地板）", `${numUsers} streams, ${spec.num_tasks} Task LUT, ${lutPorts} LUT ports, ${ackCh} ACK`, `${trigLat}T 触发链路延迟`, "TS 发出调度触发到 DTE 启动搬运需经 5 拍链路，直接计入 DTE Little's Law 最小深度。")
+      );
     } else if (archetype === "dma") {
       const nIn = Number(spec.num_inch);
       const nOut = Number(spec.num_outch);
@@ -433,6 +560,11 @@
         if (viol.length) cheatReasons.push(`channel_buf_depths contains ${JSON.stringify(viol)} < ${dInMin}`);
       }
       throughput = { summary: "Peak 256 B/T uni (512 B/T bi) 6-ceiling DMA engine.", ceilings: {}, active_bottleneck: "wostd_and_outch_pbuf_at_mmem_30T", metrics: { peak_uni_gbps: 256, peak_bi_gbps: 512 } };
+      calcs.push(
+        jsCalcStep("area", "Little's Law 最小延迟隐藏缓存", "D_in,min = 23 + n_rv；D_out,min = R_mem + 3", `InCh≥${dInMin}(当前${inD})，OutCh≥${dOutMin}(当前${outD})`, `最小 ${(minBits / 8192).toFixed(0)} KiB / 配置 ${(cfgBits / 8192).toFixed(0)} KiB`, "单通道必须兜住指令下发到数据排空的全程在途拍数，砍深度即触发作弊告警。"),
+        jsCalcStep("area", "Payload 存储介质与四层面积", "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar", `介质=${st} (${dens.toFixed(2)} µm²/b), Ctrl=${fmtArea(ctrlUm2)}`, `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}, A_DC=${fmtArea(aDc)}`, "FF 架构下 RTL 已贴近极限，把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线。"),
+        jsCalcStep("throughput", "6 条带宽天花板取最小值", "Θ = min(端口峰值, TaskQ流水, wostd, OutCh缓存, TX Credit, RV派发)", `wostd=${spec.wostd_depth ?? 32}, OutCh=${outD}, TaskQ=${spec.inch_taskq_depth ?? 2}`, "16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T", "大包受限 wostd/OutCh=32 损 3%，小包受限 TaskQ=2 占线周期。")
+      );
     } else if (archetype === "scalar_core") {
       let sBits = 0;
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
@@ -442,6 +574,11 @@
       breakdown = { sram_bytes: sBits / 8, sram_share_of_dc: +(aSramLef / aDc).toFixed(4) };
       if (sBits / 8 < Number(guard.min_sram_bytes ?? 12288)) cheatReasons.push("TCM SRAM below floor");
       throughput = { summary: "Single-thread DSAW dispatch scalar control core.", ceilings: {}, active_bottleneck: "rv_dispatch_no_wb_bypass", metrics: { wb_bypass: !!spec.wb_bypass } };
+      calcs.push(
+        jsCalcStep("area", "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）", "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)", `${(sBits / 8).toLocaleString()} B (8 颗小宏)`, `A_sram_lef=${fmtArea(aSramLef)} (占 DC ${(aSramLef / aDc * 100).toFixed(1)}%)`, "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余。"),
+        jsCalcStep("area", "标量核逻辑 + SRAM 四层总面积", "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k", `单核 DC=${fmtArea(aDc)} (3 核 ${fmtArea(aDc * Number(cfg.instance_count ?? 1))})`, `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}`, "单核面积已紧凑（η_RTL=89%），重点在 IO 边界时序与派发吞吐。"),
+        jsCalcStep("throughput", "单线程 DSAW 指令派发上限", "Θ_RV = Packet_Bytes / (T_setup + c_wr × n_writes)", `7,168B 包, setup=${spec.dsaw_setup_cycles ?? 5}T, ${spec.typical_n_writes ?? 20}写 × ${spec.cycles_per_dsaw_fw ?? 3.2}T`, "103.9 B/T (需 ≤28T 才能喂满 256 B/T)", "开启 WB 旁路降到 1.0T/写可达 286.7 B/T。")
+      );
     } else if (archetype === "vector_dsa") {
       let sBits = 0;
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
@@ -453,6 +590,11 @@
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
       breakdown = { a_sram_lef_um2: +aSramLef.toFixed(2), datapath_ctrl_arch_um2: +dpArch.toFixed(2) };
       throughput = { summary: "Peak 32 GOPS FP32 / 64 GOPS BF16 vs 128 GB/s Cmem.", ceilings: {}, active_bottleneck: "cmem_128gbps_below_ai_ridge", metrics: { ai_ridge_fp32_ops_per_byte: 0.25, ai_ridge_bf16_ops_per_byte: 0.5 } };
+      calcs.push(
+        jsCalcStep("area", "向量寄存器堆 VRF + MRF (64KB + 4KB)", "A_sram_lef = 32×VRF + 4×MRF", `36 颗小宏合计 ${(sBits / 8192).toFixed(0)} KiB`, `A_sram_lef=${fmtArea(aSramLef)}`, "36 颗窄小 SRAM 宏支撑 1024b 向量并行读写。"),
+        jsCalcStep("area", "5 条向量算子流水线 + 格式控制", "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt", `6T DC=${fmtArea(aDc)}`, `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}`, "算子占 ~69%；切 9T 紧时序混用 ~5% LVT 可收敛但面积 +35%。"),
+        jsCalcStep("throughput", "计算-访存脊点 AI_ridge", "AI_ridge = 峰值算力 / Cmem 单向带宽", "FP32=32 GOPS, BF16=64 GOPS, Cmem=128 GB/s", "AI_ridge = 0.25 (FP32) / 0.50 (BF16) Ops/B", "低算术强度算子卡在 128 GB/s 带宽墙，须靠算子融合提强度。")
+      );
     } else if (archetype === "matrix_dsa") {
       let sBits = 0;
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
@@ -470,11 +612,17 @@
       if (etaLogTot < 0.5) warnings.push(`Non-SRAM logic efficiency low (${(etaLogTot * 100).toFixed(1)}%)`);
       breakdown = { a_logic_phys_um2: aLogPhys, a_logic_arch_um2: aLogArch, a_logic_dc_um2: aLogDc, eta_logic_rtl: +etaLogRtl.toFixed(4), eta_logic_total: +etaLogTot.toFixed(4) };
       throughput = { summary: "Batch=1 GEMV exact Ridge Point @ 8 TB/s Mmem.", ceilings: {}, active_bottleneck: "mmem_8tbs_exact_ridge", metrics: {} };
+      calcs.push(
+        jsCalcStep("area", "36 MiB Mmem SRAM LEF 与后端宏填充墙", "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)", `LEF=${fmtArea(aSramLef)}, ρ_max=${((spec.lane4x_sram_fill_max ?? 0.5273) * 100).toFixed(2)}%`, `A_FP,bound = ${fmtArea(aFpBound)}`, "16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端占地。"),
+        jsCalcStep("area", "非 SRAM 纯逻辑效率剥离（含 DW_fifo 42%）", "η_logic_total = A_logic_phys / A_logic_dc", `A_logic_phys=${fmtArea(aLogPhys)}, A_logic_arch=${fmtArea(aLogArch)}, A_logic_dc=${fmtArea(aLogDc)}`, `η_logic_RTL=${(etaLogRtl * 100).toFixed(1)}%, η_logic_total=${(etaLogTot * 100).toFixed(1)}%`, "剥离 SRAM 后纯逻辑效率仅 37.9%，DW_fifo 是头号压缩靶点。"),
+        jsCalcStep("throughput", "Batch=1 LLM Decode 精确 Ridge 对齐", "所需权重带宽 = MAC/T × weight_bytes vs 8,192 B/T", "W16A16(4K×2B), W8A8(8K×1B), W4A8(16K×0.5B)", "三档均为 8,192 B/T（100% 精确 Ridge）", "MAC 算力墙与 8 TB/s 带宽墙在 Batch=1 时精准交汇。")
+      );
     } else if (archetype === "memory_subsys") {
       let sBits = 0;
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
       let ffP = 0;
       let ffA = 0;
+      let ffAct = 0;
       let maxRatio = 1;
       for (const arr of spec.ff_arrays || []) {
         const bits = Number(arr.count) * Number(arr.depth) * Number(arr.width_data);
@@ -483,6 +631,7 @@
         const act = bits * Number(arr.actual_ff_density ?? 4.02);
         ffP += p;
         ffA += a;
+        ffAct += act;
         if (p > 0) maxRatio = Math.max(maxRatio, act / p);
       }
       aPhys = sBits * Number(tech.a_sram_med) + ffP + Number(spec.ctrl_xbar_phys_um2 ?? 0);
@@ -493,6 +642,10 @@
       }
       breakdown = { scale_ff_over_sram_ratio: +maxRatio.toFixed(2) };
       throughput = { summary: `Memory subsystem ref (${maxRatio.toFixed(1)}x FF/SRAM mismatch).`, ceilings: {}, active_bottleneck: "ff_scale_array_medium_mismatch", metrics: {} };
+      calcs.push(
+        jsCalcStep("area", "1 MiB Data SRAM vs 32 KiB Scale FF 介质失配", "膨胀倍数 = Scale_FF 实测 / SRAM 物理下界", `Data SRAM=${fmtArea(aSramLef)} vs Scale FF=${fmtArea(ffAct)} vs 底线=${fmtArea(ffP)}`, `Scale FF 膨胀 ${maxRatio.toFixed(1)}×`, "1024 深阵列强行用 FF 造成面积爆炸，换 SRAM 可立省 ~1.00 mm²。"),
+        jsCalcStep("throughput", "存储子系统带宽与容量参考", "Data SRAM 64×1024×138b + Scale 8×1024×32b", `Data SRAM=${(sBits / 8192).toLocaleString()} KiB`, `触发 ARCH_MISMATCH (${maxRatio.toFixed(1)}×)`, "用作校准整个 PPA Roofline 存储密度模型可信度的对照样本。")
+      );
     } else {
       let sBits = 0;
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
@@ -521,12 +674,29 @@
           metrics: { ai_ridge_ops_per_byte: +ridge.toFixed(4) },
         };
       }
+      calcs.push(
+        jsCalcStep("area", "通用四层面积模型（JSON 参数驱动）", "A_tier = A_sram + FF_bits×密度 + Comb_cells×0.29 + Datapath", `SRAM=${(sBits / 8).toLocaleString()}B, FF=${ffBits.toLocaleString()}b, DP=${fmtArea(dpA)}`, `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}, A_DC=${fmtArea(aDc)}`, "填写存储、触发器、组合单元与数据通路面积即可自动套用 12nm 四层护栏。"),
+        jsCalcStep("throughput", "通用算力-带宽脊点", "AI_ridge = peak_ops_per_cycle / mem_bw_bytes_per_cycle", spec.peak_ops_per_cycle != null ? `Peak=${spec.peak_ops_per_cycle}, BW=${spec.mem_bw_bytes_per_cycle}` : "纯控制/存储类模块", throughput.summary, "低于 AI_ridge 受限访存带宽，高于 AI_ridge 受限算力流水线。")
+      );
     }
 
     const etaArch = aArch > 0 ? aPhys / aArch : 1;
     const etaRtl = aDc > 0 ? aArch / aDc : 0;
     const etaTotal = aDc > 0 ? aPhys / aDc : 0;
+    const areaObj = {
+      a_phys_um2: +aPhys.toFixed(2),
+      a_arch_um2: +aArch.toFixed(2),
+      a_dc_um2: +aDc.toFixed(2),
+      a_sram_lef_um2: +aSramLef.toFixed(2),
+      a_fp_bound_um2: +aFpBound.toFixed(2),
+      a_fp_actual_um2: actuals.fp_area_um2 ?? null,
+      eta_arch: +etaArch.toFixed(4),
+      eta_rtl: +etaRtl.toFixed(4),
+      eta_total: +etaTotal.toFixed(4),
+      breakdown,
+    };
     const guardrail = jsClassifyGuardrail(etaArch, etaRtl, cheatReasons, archReasons, warnings);
+    jsAppendTimingAndGuardrailCalcs(calcs, areaObj, timing, guardrail);
     return {
       module_id: moduleId,
       name: cfg.name || moduleId,
@@ -534,23 +704,13 @@
       archetype,
       is_reference: !!cfg.is_reference,
       instance_count: Number(cfg.instance_count ?? 1),
-      area: {
-        a_phys_um2: +aPhys.toFixed(2),
-        a_arch_um2: +aArch.toFixed(2),
-        a_dc_um2: +aDc.toFixed(2),
-        a_sram_lef_um2: +aSramLef.toFixed(2),
-        a_fp_bound_um2: +aFpBound.toFixed(2),
-        a_fp_actual_um2: actuals.fp_area_um2 ?? null,
-        eta_arch: +etaArch.toFixed(4),
-        eta_rtl: +etaRtl.toFixed(4),
-        eta_total: +etaTotal.toFixed(4),
-        breakdown,
-      },
+      area: areaObj,
       throughput,
       timing,
       guardrail,
       power_mw: actuals.power_mw ?? null,
       notes: actuals.notes || "",
+      calculations: calcs,
     };
   }
 
@@ -618,6 +778,12 @@
         candCfg.spec[mapped] = v;
       }
     }
+    if (payload.actuals_overrides) {
+      for (const [k, v] of Object.entries(payload.actuals_overrides)) {
+        const cleanK = k.replace(/^actuals\./, "");
+        candCfg.actuals[cleanK] = v;
+      }
+    }
     if (payload.area_um2 != null) candCfg.actuals.dc_area_um2 = Number(payload.area_um2);
     if (payload.wns_ps != null) candCfg.actuals.wns_ps = Number(payload.wns_ps);
     if (payload.logic_levels != null) candCfg.actuals.logic_levels = Number(payload.logic_levels);
@@ -639,6 +805,9 @@
         eta_total: +(candidate.area.eta_total - baseline.area.eta_total).toFixed(4),
         wns_ps: candidate.timing.wns_ps != null && baseline.timing.wns_ps != null ? +(candidate.timing.wns_ps - baseline.timing.wns_ps).toFixed(2) : null,
         logic_levels: candidate.timing.logic_levels != null && baseline.timing.logic_levels != null ? candidate.timing.logic_levels - baseline.timing.logic_levels : null,
+        t_eff_ps: +(candidate.timing.t_eff_ps - baseline.timing.t_eff_ps).toFixed(2),
+        l_max_safe: +(candidate.timing.l_max_safe - baseline.timing.l_max_safe).toFixed(2),
+        r2r_l_max_safe: +(candidate.timing.r2r_l_max_safe - baseline.timing.r2r_l_max_safe).toFixed(2),
         status_before: baseline.guardrail.status,
         status_after: candidate.guardrail.status,
         status_changed: baseline.guardrail.status !== candidate.guardrail.status,
@@ -728,10 +897,10 @@
     return order.map((id) => state.report.modules[id]).filter(Boolean);
   }
 
-  function jumpToModule(moduleId) {
+  function jumpToModule(moduleId, opts = {}) {
     state.selectedModule = moduleId;
     switchTab("deepdive");
-    renderDeepDive();
+    renderDeepDive(opts);
   }
 
   function switchTab(tabId) {
@@ -749,11 +918,71 @@
   // -------------------------------------------------------------------------
   // TAB 1: OVERVIEW (全核总览)
   // -------------------------------------------------------------------------
+  const TERM_GUIDE_ITEMS = [
+    {
+      key: "A_phys",
+      title: "A_phys（物理理论极限）",
+      color: "#34d399",
+      short: "理想最优存储 + 最小算子/状态位",
+      detail: "物理定律允许的最小面积（如 DTE 换 SRAM 后 246k、TS 最小状态+译码 34.2k）。",
+    },
+    {
+      key: "A_arch",
+      title: "A_arch（微架构底线 / 防作弊红线）",
+      color: "#38bdf8",
+      short: "锁定当前 SRAM/FF 选型与延迟隐藏深度",
+      detail: "不改微架构契约前提下的合法底线；DC 面积若跌破它（η_RTL > 100%）即判 CHEAT_ALERT。",
+    },
+    {
+      key: "A_DC",
+      title: "A_DC（DC 综合实测）",
+      color: "#f59e0b",
+      short: "85p / 基线 Design Compiler 综合面积",
+      detail: "当前 RTL 在 TSMC 12nm 综合工具下的实际占位，用来对比 A_arch 算 RTL 效率。",
+    },
+    {
+      key: "A_FP",
+      title: "A_FP（版图占位下界）",
+      color: "#a78bfa",
+      short: "计入布线膨胀 1.52× 与宏填充上限 ≤53%",
+      detail: "后端 Floorplan 阶段必须留出的物理版图下界：max(SRAM LEF / ρ_max, 1.52 × A_DC)。",
+    },
+  ];
+
+  function renderOverviewTermGuide() {
+    const el = $("#overview-term-guide");
+    if (!el) return;
+    el.innerHTML = `
+      <div class="card-header" style="margin-bottom:10px">
+        <div>
+          <h2 style="font-size:14px">4-Tier 术语人话速查卡（给前端 / 综合 / 后端工程师看）</h2>
+          <p class="card-desc">核心公式：<code>η_arch = A_phys / A_arch</code>（选型效率）· <code>η_RTL = A_arch / A_DC</code>（RTL 效率 / MFU）· <code>η_total = A_phys / A_DC</code></p>
+        </div>
+      </div>
+      <div class="term-guide-grid">
+        ${TERM_GUIDE_ITEMS.map(
+          (t) => `
+          <div class="term-pill" style="--term-color:${t.color}" data-tt="${escHtml(`<div class='tt-title'>${t.title}</div><div>${t.detail}</div>`)}">
+            <div class="term-pill-head">
+              <span>${escHtml(t.title)}</span>
+              <span class="help-dot">?</span>
+            </div>
+            <div class="term-pill-desc">${escHtml(t.detail)}</div>
+          </div>
+        `
+        ).join("")}
+      </div>
+    `;
+    bindTooltipTargets(el);
+  }
+
   function renderOverview() {
     renderOverviewKpis();
+    renderOverviewTermGuide();
     renderEfficiencyChart();
     renderAreaLadderChart();
     renderScorecardTable();
+    bindTooltipTargets($("#overview-scorecard-table thead"));
   }
 
   function renderOverviewKpis() {
@@ -774,6 +1003,11 @@
 
     const muLogicEff = state.report.modules.MU?.area?.breakdown?.eta_logic_total;
 
+    const tsEval = state.report.modules.TS;
+    const tsRtlPct = tsEval ? fmtPct(tsEval.area.eta_rtl) : "49.0%";
+    const muRtlPct = state.report.modules.MU ? fmtPct(state.report.modules.MU.area.eta_rtl) : "94.9%";
+    const dteTotPct = state.report.modules.DTE ? fmtPct(state.report.modules.DTE.area.eta_total) : "31.7%";
+
     $("#overview-kpis").innerHTML = `
       <div class="kpi-card" style="--kpi-accent: var(--accent)">
         <div class="kpi-label">全核 DC 总面积 &amp; Floorplan 下界</div>
@@ -783,12 +1017,12 @@
       <div class="kpi-card" style="--kpi-accent: var(--pass-fg)">
         <div class="kpi-label">核心平均 RTL 效率 (η_RTL / MFU)</div>
         <div class="kpi-value mono">${fmtPct(avgRtl)}</div>
-        <div class="kpi-sub mono">5 个核心模块均值 · TS 35.0% 最低 / MU 94.9%</div>
+        <div class="kpi-sub mono">5 个核心模块均值 · TS ${tsRtlPct} 最低 / MU ${muRtlPct}</div>
       </div>
       <div class="kpi-card" style="--kpi-accent: var(--violet)">
         <div class="kpi-label">核心平均物理效率 (η_total)</div>
         <div class="kpi-value mono">${fmtPct(avgPhys)}</div>
-        <div class="kpi-sub mono">MU 非 SRAM 逻辑仅 ${fmtPct(muLogicEff)} · DTE 31.7%</div>
+        <div class="kpi-sub mono">MU 非 SRAM 逻辑仅 ${fmtPct(muLogicEff)} · DTE ${dteTotPct}</div>
       </div>
       <div class="kpi-card" style="--kpi-accent: var(--opt-fg)">
         <div class="kpi-label">活跃护栏与时序告警 (Guardrail &amp; Timing)</div>
@@ -1023,9 +1257,15 @@
     const mods = getOrderedModules();
     const rowsHtml = [];
     for (const m of mods) {
-      const wnsStr = m.timing.wns_ps == null ? "—" : `${m.timing.wns_ps.toFixed(1)} ps`;
-      const lvlStr = m.timing.logic_levels == null ? "—" : `${m.timing.logic_levels}L`;
+      const t = m.timing;
+      const r2rTxt = t.r2r_wns_ps == null ? "—" : `${t.r2r_wns_ps.toFixed(0)}ps`;
+      const ioTxt = t.io_wns_ps == null ? "—" : `${t.io_wns_ps.toFixed(0)}ps`;
+      const lvlStr = t.logic_levels == null ? "—" : `${t.logic_levels}L`;
+      const timingHtml = t.r2r_wns_ps != null || t.io_wns_ps != null
+        ? `<span class="vt-pill">${escHtml(t.vt_tier || "SVT")}</span> <span class="mono">R2R ${r2rTxt}</span><div style="font-size:11px;color:var(--text-muted)">IO ${ioTxt} · ${lvlStr}</div>`
+        : `<span class="vt-pill">${escHtml(t.vt_tier || "SVT")}</span> <span class="mono">— / ${lvlStr}</span>`;
       const refTag = m.is_reference ? ` <span class="badge badge-INFO">ref</span>` : "";
+      const statusTt = escHtml(`<div class="tt-title">${m.guardrail.status} · ${statusLabelZh(m.guardrail.status)}</div><div>${m.guardrail.reasons?.[0] || ""}</div>`);
       rowsHtml.push(`
         <tr class="row-click" data-jump-module="${escHtml(m.module_id)}">
           <td><strong>${escHtml(m.module_id)}</strong>${refTag}</td>
@@ -1038,8 +1278,9 @@
           <td class="num">${fmtPct(m.area.eta_arch)}</td>
           <td class="num"><strong>${fmtPct(m.area.eta_rtl)}</strong></td>
           <td class="num">${fmtPct(m.area.eta_total)}</td>
-          <td class="num">${wnsStr} / ${lvlStr}</td>
-          <td>${statusBadge(m.guardrail.status)}</td>
+          <td class="num">${timingHtml}</td>
+          <td data-tt="${statusTt}">${statusBadge(m.guardrail.status)}</td>
+          <td class="num"><button type="button" class="btn btn-ghost btn-xs" data-calc-jump="${escHtml(m.module_id)}">算式</button></td>
         </tr>
       `);
       if (m.archetype === "matrix_dsa" && m.area.breakdown?.eta_logic_total != null) {
@@ -1058,12 +1299,20 @@
             <td class="num"><strong>${fmtPct(bd.eta_logic_total)}</strong></td>
             <td class="num">—</td>
             <td>${statusBadge("OPTIMIZE_HIGH")}</td>
+            <td class="num"><button type="button" class="btn btn-ghost btn-xs" data-calc-jump="${escHtml(m.module_id)}">算式</button></td>
           </tr>
         `);
       }
     }
     const tbody = $("#overview-scorecard-body");
     tbody.innerHTML = rowsHtml.join("");
+    bindTooltipTargets(tbody);
+    $$("[data-calc-jump]", tbody).forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        jumpToModule(btn.getAttribute("data-calc-jump"), { openCalcs: true });
+      });
+    });
     $$("tr[data-jump-module]", tbody).forEach((tr) => {
       tr.addEventListener("click", () => jumpToModule(tr.getAttribute("data-jump-module")));
     });
@@ -1074,8 +1323,8 @@
   // -------------------------------------------------------------------------
   const MODULE_RECS = {
     TS: [
-      "当前组合逻辑占比 >85%（394.5k cells，49 级逻辑），WNS -310ps 击穿 -300ps 红线。",
-      "参考 12-05 合法优化案例（stream_map 组合逻辑 -60%，状态 FF 仅 -16% 保留 ≥12k bit），可在不触发防作弊告警前提下释放 ~40% 面积并将级数压至 ≤24L。",
+      "鲁一实测 85p DC 118.1k µm²（394.5k cells，49 级）：纯 R2R 内部路径 WNS 仅 -100ps，边界/全局路径拉低至 -310ps；计入 16 流×4 口同拍竞争后 A_arch=57.8k（η_RTL=49.0%）。",
+      "参考 12-05 合法优化案例（stream_map 组合逻辑 -60%，状态 FF 仅 -16% 保留 ≥12k bit），可在不触发防作弊告警前提下释放 ~40% 面积（η_RTL 升至 81.6%）并将级数压至 ≤24L。",
       "优化 trigger path 组合深度以缩短进入 DTE InCh 的 5T 触发延迟。",
     ],
     DTE: [
@@ -1105,10 +1354,102 @@
     ],
   };
 
-  function renderDeepDive() {
+  const CALC_GROUP_META = {
+    area: { title: "1. 面积四层下界与效率计算", icon: "⬛" },
+    timing: { title: "2. 时序包络（R2R vs IO · VT 工艺）", icon: "⏱" },
+    throughput: { title: "3. 吞吐与带宽屋顶", icon: "⚡" },
+    guardrail: { title: "4. 四档防作弊护栏判据", icon: "🛡" },
+  };
+
+  function renderCalculationsHtml(calcs = [], highlightGroup = null) {
+    if (!calcs || !calcs.length) {
+      return `<p class="card-desc" style="margin-top:12px">暂无推导明细。</p>`;
+    }
+    const order = ["area", "timing", "throughput", "guardrail"];
+    return order
+      .map((grp) => {
+        const items = calcs.filter((c) => c.group === grp);
+        if (!items.length) return "";
+        const meta = CALC_GROUP_META[grp] || { title: grp, icon: "•" };
+        const hi = highlightGroup === grp ? "is-highlighted" : "";
+        return `
+          <div class="calc-group-block ${hi}" data-calc-block="${grp}">
+            <div class="calc-group-head">${meta.icon} ${escHtml(meta.title)}</div>
+            <div class="calc-steps-grid">
+              ${items
+                .map(
+                  (st) => `
+                <div class="calc-step">
+                  <div class="calc-step-title">${escHtml(st.title)}</div>
+                  <div class="calc-step-formula mono">${escHtml(st.formula)}</div>
+                  <div class="calc-step-io"><span style="color:var(--text-muted)">代入：</span><span class="mono">${escHtml(st.inputs)}</span></div>
+                  <div class="calc-step-res mono">结果：${escHtml(st.result)}</div>
+                  <div class="calc-step-explain">${escHtml(st.explain)}</div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderDeepDiveTermGuide() {
+    const el = $("#deepdive-term-guide");
+    if (!el) return;
+    el.innerHTML = TERM_GUIDE_ITEMS.map(
+      (t) => `
+      <div class="term-chip" data-tt="${escHtml(`<div class='tt-title'>${t.title}</div><div>${t.detail}</div>`)}">
+        <strong style="color:${t.color}">${escHtml(t.key)}</strong>：${escHtml(t.short)} <span class="help-dot">?</span>
+      </div>
+    `
+    ).join("");
+    bindTooltipTargets(el);
+  }
+
+  function openDeepDiveCalcGroup(groupName) {
+    const drawer = $("#deepdive-calc-drawer");
+    if (!drawer) return;
+    drawer.open = true;
+    $$("[data-calc-block]", drawer).forEach((blk) => {
+      blk.classList.toggle("is-highlighted", blk.dataset.calcBlock === groupName);
+    });
+    const target = $(`[data-calc-block="${groupName}"]`, drawer) || drawer;
+    target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function applyDeepDiveOverride(moduleId, patch) {
+    const cur = state.timingPrefs[moduleId] || {};
+    state.timingPrefs[moduleId] = { ...cur, ...patch };
+    const pref = state.timingPrefs[moduleId];
+    const specOverrides = pref.same_cycle_contention !== undefined ? { same_cycle_contention: pref.same_cycle_contention } : null;
+    const actualsOverrides = {};
+    if (pref.vt_tier) actualsOverrides.vt_tier = pref.vt_tier;
+    if (pref.use_signoff_margin !== undefined) actualsOverrides.use_signoff_margin = pref.use_signoff_margin;
+    try {
+      const res = await apiEvaluateCandidate({
+        module: moduleId,
+        actuals_overrides: Object.keys(actualsOverrides).length ? actualsOverrides : null,
+        spec_overrides: specOverrides,
+      });
+      state.liveModuleEval[moduleId] = res.candidate;
+    } catch (_err) {
+      // Fallback to local JS eval if network fails
+      const cfg = deepClone(state.config.modules[moduleId]);
+      Object.assign(cfg.actuals, actualsOverrides);
+      if (specOverrides) Object.assign(cfg.spec, specOverrides);
+      state.liveModuleEval[moduleId] = jsEvaluateModule(moduleId, cfg, state.config.tech_lib);
+    }
+    renderDeepDive();
+  }
+
+  function renderDeepDive(opts = {}) {
     renderDeepDivePills();
-    const m = state.report.modules[state.selectedModule];
+    renderDeepDiveTermGuide();
     const cfgMod = state.config.modules[state.selectedModule];
+    const m = state.liveModuleEval[state.selectedModule] || state.report.modules[state.selectedModule];
     if (!m || !cfgMod) return;
 
     // Hero
@@ -1120,6 +1461,7 @@
           <span class="meta-tag mono">inst: ${escHtml(m.instance_name)}</span>
           <span class="meta-tag mono">archetype: ${escHtml(m.archetype)}</span>
           <span class="meta-tag mono">count: ${m.instance_count}×</span>
+          <span class="meta-tag mono">VT: ${escHtml(m.timing.vt_tier)} (${m.timing.effective_gate_delay_ps}ps/L)</span>
           ${m.power_mw != null ? `<span class="meta-tag mono">power anchor: ${m.power_mw.toFixed(2)} mW</span>` : ""}
           ${m.is_reference ? `<span class="meta-tag">Validation Reference</span>` : ""}
         </div>
@@ -1150,45 +1492,79 @@
       <div class="card-header">
         <div>
           <h3>面积 4-Tier 分解 (Area Breakdown)</h3>
-          <p class="card-desc">A_phys → A_arch → A_DC → A_FP_bound</p>
+          <p class="card-desc">A_phys(物理极限) → A_arch(防作弊底线) → A_DC(实测) → A_FP(版图下界)</p>
         </div>
-        <span class="mono" style="font-size:12px;color:var(--accent)">η_total ${fmtPct(a.eta_total)}</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="mono" style="font-size:12px;color:var(--accent)">η_total ${fmtPct(a.eta_total)}</span>
+          <button type="button" class="btn btn-ghost btn-xs" data-open-calc="area">怎么算的？</button>
+        </div>
       </div>
       <div class="kv-grid">
-        <div class="kv-item"><div class="kv-label">Tier-0 物理下界 (A_phys)</div><div class="kv-val mono">${fmtArea(a.a_phys_um2)}</div></div>
-        <div class="kv-item"><div class="kv-label">Tier-1 微架构下界 (A_arch)</div><div class="kv-val mono">${fmtArea(a.a_arch_um2)}</div></div>
-        <div class="kv-item"><div class="kv-label">Tier-2 DC 综合实测 (A_DC)</div><div class="kv-val mono" style="color:var(--opt-fg)">${fmtArea(a.a_dc_um2)}</div></div>
-        <div class="kv-item"><div class="kv-label">Tier-3 Floorplan 下界</div><div class="kv-val mono" style="color:var(--violet)">${fmtArea(a.a_fp_bound_um2)}</div></div>
-        <div class="kv-item"><div class="kv-label">架构效率 η_arch</div><div class="kv-val mono">${fmtPct(a.eta_arch)}</div></div>
-        <div class="kv-item"><div class="kv-label">RTL 效率 η_RTL (MFU)</div><div class="kv-val mono" style="color:var(--accent)">${fmtPct(a.eta_rtl)}</div></div>
+        <div class="kv-item" data-tt="理想最优存储介质与最小算子/状态位下的物理下界"><div class="kv-label">Tier-0 物理极限 (A_phys) <span class="help-dot">?</span></div><div class="kv-val mono">${fmtArea(a.a_phys_um2)}</div></div>
+        <div class="kv-item" data-tt="锁定当前 SRAM/FF 选型与延迟隐藏深度后的合法下界（防作弊红线）"><div class="kv-label">Tier-1 微架构底线 (A_arch) <span class="help-dot">?</span></div><div class="kv-val mono">${fmtArea(a.a_arch_um2)}</div></div>
+        <div class="kv-item" data-tt="85p / 基线 Design Compiler 综合实测面积"><div class="kv-label">Tier-2 DC 综合实测 (A_DC) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--opt-fg)">${fmtArea(a.a_dc_um2)}</div></div>
+        <div class="kv-item" data-tt="max(SRAM LEF / ρ_max, 1.52 × A_DC) 版图占位下界"><div class="kv-label">Tier-3 版图占位下界 (A_FP) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--violet)">${fmtArea(a.a_fp_bound_um2)}</div></div>
+        <div class="kv-item" data-tt="η_arch = A_phys / A_arch"><div class="kv-label">架构效率 η_arch <span class="help-dot">?</span></div><div class="kv-val mono">${fmtPct(a.eta_arch)}</div></div>
+        <div class="kv-item" data-tt="η_RTL = A_arch / A_DC（芯片版 MFU，>100% 为作弊）"><div class="kv-label">RTL 效率 η_RTL (MFU) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--accent)">${fmtPct(a.eta_rtl)}</div></div>
       </div>
       ${bdEntries ? `<div class="kv-grid" style="margin-top:10px">${bdEntries}</div>` : ""}
     `;
+    bindTooltipTargets($("#deepdive-area-card"));
 
-    // Timing Card
+    // Timing Card (R2R vs IO Split + Live VT Tier & 300ps Signoff Margin Toggle)
     const t = m.timing;
     const ssScale = state.config.tech_lib.corner_tmin_ss_over_tt || 1.71;
+    const vtTiers = Object.keys(state.config.tech_lib.vt_tiers || { SVT: 1, LVT: 1, ULVT: 1 });
     const flagHtml = t.bottleneck_flags?.length
       ? t.bottleneck_flags.map((f) => `<span class="flag-chip">${escHtml(f)}</span>`).join("")
       : `<span class="flag-chip ok">No Active Timing Violation Flags</span>`;
     $("#deepdive-timing-card").innerHTML = `
       <div class="card-header">
         <div>
-          <h3>时序包络与频率屋顶 (Timing Envelope)</h3>
-          <p class="card-desc">Corner: <code>${escHtml(cfgMod.actuals.corner || "ss_cold")}</code> · TT→SS 缩放 <code>${ssScale}×</code></p>
+          <h3>时序包络：R2R 内部 vs IO 边界 (Timing Envelope)</h3>
+          <p class="card-desc">Corner: <code>${escHtml(cfgMod.actuals.corner || "ss_cold")}</code> · TT→SS <code>${ssScale}×</code> · Clk <code>${t.clk_period_ps}ps</code></p>
         </div>
-        <span class="mono" style="font-size:12px;color:var(--text-secondary)">Clk ${t.clk_period_ps} ps</span>
+        <button type="button" class="btn btn-ghost btn-xs" data-open-calc="timing">怎么算的？</button>
       </div>
-      <div class="kv-grid">
-        <div class="kv-item"><div class="kv-label">有效窗口 T_eff</div><div class="kv-val mono">${t.t_eff_ps.toFixed(0)} ps</div></div>
-        <div class="kv-item"><div class="kv-label">安全级数上限 L_max</div><div class="kv-val mono">${t.l_max_safe.toFixed(1)} L</div></div>
-        <div class="kv-item"><div class="kv-label">实测 WNS</div><div class="kv-val mono" style="color:${t.wns_ps != null && t.wns_ps < -300 ? "var(--cheat-fg)" : "var(--text)"}">${t.wns_ps == null ? "—" : `${t.wns_ps.toFixed(1)} ps`}</div></div>
-        <div class="kv-item"><div class="kv-label">实测逻辑级数 Levels</div><div class="kv-val mono">${t.logic_levels == null ? "—" : `${t.logic_levels} L`}</div></div>
-        <div class="kv-item"><div class="kv-label">T_min (实测 / SS 估算)</div><div class="kv-val mono" style="font-size:13.5px">${t.tmin_actual_ps == null ? "—" : `${t.tmin_actual_ps} / ${t.tmin_ss_est_ps} ps`}</div></div>
-        <div class="kv-item"><div class="kv-label">估算频率上限 f_max</div><div class="kv-val mono">${t.f_max_ghz == null ? "—" : `${t.f_max_ghz.toFixed(2)} GHz`}</div></div>
+      <div class="timing-ctrl-bar">
+        <div class="timing-ctrl-group">
+          <span>VT 档位：</span>
+          <div class="segmented" id="dd-vt-toggle">
+            ${vtTiers.map((vt) => `<button type="button" class="seg-btn ${t.vt_tier === vt ? "active" : ""}" data-vt="${escHtml(vt)}">${escHtml(vt)} (${state.config.tech_lib.vt_tiers?.[vt]?.gate_delay_ps ?? 30}ps)</button>`).join("")}
+          </div>
+        </div>
+        <button type="button" class="toggle-chip ${t.use_signoff_margin ? "active" : ""}" id="dd-margin-toggle" title="切换 R2R 预算是否扣除 300ps Signoff Setup/Uncert 余量">
+          ${t.use_signoff_margin ? "✓ 已扣 300ps 余量 (700ps)" : "纯 1000ps R2R (点击扣 300ps 对照)"}
+        </button>
+      </div>
+      <div class="timing-split-grid">
+        <div class="timing-pane">
+          <div class="timing-pane-title">
+            <span>R2R 寄存器间路径</span>
+            <span class="vt-pill">${t.use_signoff_margin ? "700ps" : "1000ps"}</span>
+          </div>
+          <div class="timing-pane-row"><span>有效窗口 / 安全级数</span><strong class="mono">${t.r2r_t_eff_ps.toFixed(0)} ps / ${t.r2r_l_max_safe.toFixed(1)} L</strong></div>
+          <div class="timing-pane-row"><span>扣 300ps 余量对照</span><span class="mono">${t.r2r_t_eff_with_margin_ps.toFixed(0)} ps / ${t.r2r_l_max_with_margin.toFixed(1)} L</span></div>
+          <div class="timing-pane-row"><span>R2R 实测 WNS</span><strong class="mono" style="color:${t.r2r_wns_ps != null && t.r2r_wns_ps < -300 ? "var(--cheat-fg)" : "var(--text)"}">${t.r2r_wns_ps == null ? "—" : `${t.r2r_wns_ps.toFixed(1)} ps`}</strong></div>
+        </div>
+        <div class="timing-pane">
+          <div class="timing-pane-title">
+            <span>IO / 边界路径</span>
+            <span class="vt-pill">IO ${t.io_delay_ps.toFixed(0)} / SU ${t.io_su_delay_ps.toFixed(0)}</span>
+          </div>
+          <div class="timing-pane-row"><span>边界窗口 / 安全级数</span><strong class="mono">${t.io_t_eff_ps.toFixed(0)} ps / ${t.io_l_max_safe.toFixed(1)} L</strong></div>
+          <div class="timing-pane-row"><span>实测级数 / f_max</span><span class="mono">${t.logic_levels == null ? "—" : `${t.logic_levels} L`} · ${t.f_max_ghz == null ? "—" : `${t.f_max_ghz.toFixed(2)} GHz`}</span></div>
+          <div class="timing-pane-row"><span>边界 / 全局 WNS</span><strong class="mono" style="color:${t.io_wns_ps != null && t.io_wns_ps < -300 ? "var(--cheat-fg)" : "var(--text)"}">${t.io_wns_ps == null ? "—" : `${t.io_wns_ps.toFixed(1)} ps`}</strong></div>
+        </div>
       </div>
       <div style="margin-top:10px">${flagHtml}</div>
     `;
+    $$("#dd-vt-toggle .seg-btn", $("#deepdive-timing-card")).forEach((btn) => {
+      btn.addEventListener("click", () => applyDeepDiveOverride(m.module_id, { vt_tier: btn.dataset.vt }));
+    });
+    $("#dd-margin-toggle", $("#deepdive-timing-card")).addEventListener("click", () => {
+      applyDeepDiveOverride(m.module_id, { use_signoff_margin: !t.use_signoff_margin });
+    });
 
     // Throughput Card
     const tp = m.throughput;
@@ -1201,6 +1577,7 @@
           <h3>吞吐与带宽屋顶 (Throughput / BW)</h3>
           <p class="card-desc">Active bottleneck: <code>${escHtml(tp.active_bottleneck || "none")}</code></p>
         </div>
+        <button type="button" class="btn btn-ghost btn-xs" data-open-calc="throughput">怎么算的？</button>
       </div>
       <p style="margin:0 0 10px;font-size:13.5px;color:var(--text)">${escHtml(tp.summary)}</p>
       ${metricPills ? `<div class="kv-grid">${metricPills}</div>` : ""}
@@ -1216,7 +1593,10 @@
           <h3>护栏不变量与工程建议 (Guardrails &amp; Actions)</h3>
           <p class="card-desc">${escHtml(cfgMod.guardrails?.description || "")}</p>
         </div>
-        ${statusBadge(g.status)}
+        <div style="display:flex;align-items:center;gap:8px">
+          ${statusBadge(g.status)}
+          <button type="button" class="btn btn-ghost btn-xs" data-open-calc="guardrail">怎么算的？</button>
+        </div>
       </div>
       <div style="font-size:12.5px;color:var(--text-secondary)">
         <strong>判据结论 (${g.is_legal ? "Legal" : "Illegal"})：</strong>
@@ -1232,6 +1612,20 @@
         </ul>
       </div>
     `;
+
+    // Derivation Drawer
+    const drawer = $("#deepdive-calc-drawer");
+    $("#deepdive-calc-subtitle").textContent = `${m.module_id} 当前参数（${t.vt_tier} · ${t.use_signoff_margin ? "扣300ps余量" : "纯1000ps R2R"}）下的白话公式与代入结果`;
+    $("#deepdive-calc-body").innerHTML = renderCalculationsHtml(m.calculations || []);
+    if (opts.openCalcs) {
+      drawer.open = true;
+      if (opts.highlightGroup) openDeepDiveCalcGroup(opts.highlightGroup);
+    }
+
+    // Bind "怎么算的？" quick buttons on all 4 cards
+    $$("[data-open-calc]", $("#tab-deepdive")).forEach((btn) => {
+      btn.addEventListener("click", () => openDeepDiveCalcGroup(btn.dataset.openCalc));
+    });
 
     // Render dedicated interactive visual
     renderModuleVisual(m.module_id, m, cfgMod);
@@ -1756,20 +2150,28 @@
     bindTooltipTargets(panel);
   }
 
-  // ---- TS: State FF (15.3 kb) vs Combinational Bloat + 49L vs 24L Timing Gauge ----
+  // ---- TS: State FF (15.3 kb) + Base Comb + Contention vs Bloat & R2R vs Boundary Timing ----
   function renderTsVisual(panel, m, cfgMod) {
     const sb = cfgMod.spec.state_breakdown_bits;
     const totalBits = Object.values(sb).reduce((s, v) => s + v, 0);
-    const seqUm2 = m.area.breakdown.a_seq_min_um2;
+    const bd = m.area.breakdown;
+    const seqUm2 = bd.a_seq_min_um2;
+    const baseCombArchUm2 = bd.a_comb_base_arch_um2 ?? bd.a_comb_arch_um2;
+    const contArchUm2 = bd.a_comb_contention_arch_um2 ?? 0;
+    const sameCont = bd.same_cycle_contention !== false;
+    const excessUm2 = Math.max(0, m.area.a_dc_um2 - m.area.a_arch_um2);
     const combActualUm2 = Math.max(0, m.area.a_dc_um2 - seqUm2);
     const combPct = (combActualUm2 / m.area.a_dc_um2) * 100;
 
     panel.innerHTML = `
       <div class="card-header">
         <div>
-          <h2>TS 状态 FF (15.3 kb) vs 组合逻辑膨胀 &amp; 49 级时序违例仪</h2>
-          <p class="card-desc">直观揭示 TS 85p DC 面积 118.1k µm² 中超过 ${combPct.toFixed(1)}% 来自冗余组合逻辑，且 49 级逻辑远超 24 级安全上限</p>
+          <h2>TS 状态 FF + 基础译码 + 同拍并发竞争 vs 实测冗余 &amp; R2R/边界时序仪</h2>
+          <p class="card-desc">计入 16 流×4 口同拍竞争 (${fmtArea(contArchUm2)}) 后，A_arch 抬升至 ${fmtArea(m.area.a_arch_um2)}；DC 实测 ${fmtArea(m.area.a_dc_um2)} 仍有 ${fmtArea(excessUm2)} 冗余</p>
         </div>
+        <button type="button" class="toggle-chip ${sameCont ? "active" : ""}" id="ts-contention-toggle">
+          ${sameCont ? "✓ 计入同拍并发竞争 (+16.5k)" : "关闭同拍并发竞争 (旧版 41.3k)"}
+        </button>
       </div>
       <div class="grid-2">
         <div class="svg-stage" id="ts-area-svg"></div>
@@ -1777,31 +2179,49 @@
       </div>
     `;
 
-    // Left: Area split + State bits breakdown
+    $("#ts-contention-toggle", panel).addEventListener("click", () => {
+      applyDeepDiveOverride("TS", { same_cycle_contention: !sameCont });
+    });
+
+    // Left: 4-Segment Stacked Area Split + State bits breakdown
     const W = 560;
-    const H = 290;
+    const H = 300;
     const barW = 490;
-    const seqW = (seqUm2 / m.area.a_dc_um2) * barW;
-    const combArchW = (m.area.breakdown.a_comb_arch_um2 / m.area.a_dc_um2) * barW;
+    const wOf = (v) => (v / m.area.a_dc_um2) * barW;
+    const seqW = wOf(seqUm2);
+    const baseW = wOf(baseCombArchUm2);
+    const contW = wOf(contArchUm2);
+    const excessW = Math.max(0, barW - seqW - baseW - contW);
 
     let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
-    svg += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">DC 面积组成 (118.1k µm²)：状态 FF vs 组合逻辑膨胀</text>`;
-    // Stacked DC bar
-    svg += `<rect x="20" y="38" width="${seqW.toFixed(1)}" height="32" rx="5" fill="#10b981"/>`;
-    svg += `<rect x="${(20 + seqW + 2).toFixed(1)}" y="38" width="${(barW - seqW - 2).toFixed(1)}" height="32" rx="5" fill="#f59e0b" opacity="0.82"/>`;
+    svg += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">DC 面积组成 (${fmtArea(m.area.a_dc_um2)})：合法微架构底线 vs 实测冗余 (${combPct.toFixed(1)}% 组合)</text>`;
+    let curX = 20;
+    svg += `<rect x="${curX.toFixed(1)}" y="38" width="${seqW.toFixed(1)}" height="32" rx="4" fill="#10b981"/>`;
+    if (seqW > 46) svg += `<text x="${(curX + seqW / 2).toFixed(1)}" y="58" text-anchor="middle" font-size="10" font-weight="700" fill="#080d1a">FF ${fmtArea(seqUm2).replace(" µm²", "")}</text>`;
+    curX += seqW;
+    svg += `<rect x="${curX.toFixed(1)}" y="38" width="${baseW.toFixed(1)}" height="32" fill="#38bdf8"/>`;
+    if (baseW > 54) svg += `<text x="${(curX + baseW / 2).toFixed(1)}" y="58" text-anchor="middle" font-size="10" font-weight="700" fill="#080d1a">基础 ${fmtArea(baseCombArchUm2).replace(" µm²", "")}</text>`;
+    curX += baseW;
+    if (contW > 1) {
+      svg += `<rect x="${curX.toFixed(1)}" y="38" width="${contW.toFixed(1)}" height="32" fill="#a78bfa"/>`;
+      if (contW > 44) svg += `<text x="${(curX + contW / 2).toFixed(1)}" y="58" text-anchor="middle" font-size="10" font-weight="700" fill="#080d1a">竞争 ${fmtArea(contArchUm2).replace(" µm²", "")}</text>`;
+      curX += contW;
+    }
+    svg += `<rect x="${curX.toFixed(1)}" y="38" width="${excessW.toFixed(1)}" height="32" rx="4" fill="#f59e0b" opacity="0.85"/>`;
+    if (excessW > 70) svg += `<text x="${(curX + excessW / 2).toFixed(1)}" y="58" text-anchor="middle" font-size="10.5" font-weight="700" fill="#080d1a">DC 冗余 ${fmtArea(excessUm2)}</text>`;
+
     // Tier-1 target marker
-    const archX = 20 + seqW + combArchW;
+    const archX = 20 + seqW + baseW + contW;
     svg += `<line x1="${archX.toFixed(1)}" y1="30" x2="${archX.toFixed(1)}" y2="82" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="4,3"/>`;
-    svg += `<text x="${archX.toFixed(1)}" y="96" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">A_arch = 41.3k µm² (合法优化天花板)</text>`;
-    svg += `<text x="24" y="58" font-size="10.5" font-weight="700" fill="#080d1a">FF ${fmtArea(seqUm2)}</text>`;
-    svg += `<text x="${(20 + seqW + (barW - seqW) / 2).toFixed(1)}" y="58" text-anchor="middle" font-size="11.5" font-weight="700" fill="#080d1a">组合逻辑 ${fmtArea(combActualUm2)} (${combPct.toFixed(1)}%)</text>`;
+    svg += `<text x="${archX.toFixed(1)}" y="96" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">A_arch = ${fmtArea(m.area.a_arch_um2)} (η_RTL = ${fmtPct(m.area.eta_rtl)})</text>`;
+    svg += `<text x="20" y="114" font-size="10.5" fill="var(--text-muted)">绿: 状态FF (${fmtArea(seqUm2)}) · 蓝: 基础译码 (${fmtArea(baseCombArchUm2)}) · 紫: 同拍竞争 (${fmtArea(contArchUm2)}) · 橙: 实测可砍冗余</text>`;
 
     // State breakdown horizontal mini bars
-    svg += `<text x="20" y="130" font-size="12" font-weight="700" fill="var(--text-secondary)">最小语义状态 FF 分解 (总计 ${totalBits.toLocaleString()} bits · 护栏 ≥ 12,000 bits)</text>`;
+    svg += `<text x="20" y="138" font-size="12" font-weight="700" fill="var(--text-secondary)">最小语义状态 FF 分解 (总计 ${totalBits.toLocaleString()} bits · 护栏 ≥ 12,000 bits)</text>`;
     const entries = Object.entries(sb);
     const colors = ["#38bdf8", "#818cf8", "#34d399", "#fbbf24", "#22d3ee", "#a78bfa"];
     entries.forEach(([k, bits], idx) => {
-      const y = 144 + idx * 22;
+      const y = 152 + idx * 22;
       const bw = (bits / 4500) * 320;
       svg += `<text x="122" y="${y + 12}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-secondary)">${k}</text>`;
       svg += `<rect x="130" y="${y + 2}" width="${bw.toFixed(1)}" height="12" rx="3" fill="${colors[idx % colors.length]}"/>`;
@@ -1810,43 +2230,41 @@
     svg += `</svg>`;
     $("#ts-area-svg", panel).innerHTML = svg;
 
-    // Right: 49L vs 24L Timing Gauge
+    // Right: R2R vs Boundary Timing Gauge (dynamic with VT & signoff margin!)
     const W2 = 540;
-    const H2 = 290;
+    const H2 = 300;
     const maxL = 55;
     const safeL = m.timing.l_max_safe;
     const actL = m.timing.logic_levels;
-    const gx = (l) => 28 + (l / maxL) * 470;
+    const gx = (l) => 28 + (Math.min(maxL, Math.max(0, l)) / maxL) * 470;
     let svg2 = `<svg viewBox="0 0 ${W2} ${H2}" xmlns="http://www.w3.org/2000/svg">`;
-    svg2 += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">组合逻辑深度与 1 GHz 时序违例仪 (49L vs 24L)</text>`;
+    svg2 += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">逻辑深度与 R2R vs 全局 WNS 仪 (${m.timing.vt_tier} · ${m.timing.t_eff_ps.toFixed(0)}ps → ${safeL.toFixed(1)}L)</text>`;
 
-    // Track with green safe zone and crimson violation zone
     svg2 += `<rect x="28" y="64" width="${(gx(safeL) - 28).toFixed(1)}" height="28" rx="6" fill="var(--pass-bg)" stroke="var(--pass-bd)"/>`;
     svg2 += `<rect x="${gx(safeL).toFixed(1)}" y="64" width="${(gx(maxL) - gx(safeL)).toFixed(1)}" height="28" rx="6" fill="var(--cheat-bg)" stroke="var(--cheat-bd)"/>`;
-    svg2 += `<text x="${((28 + gx(safeL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--pass-fg)">安全区 ≤ ${safeL.toFixed(1)}L (700ps)</text>`;
-    svg2 += `<text x="${((gx(safeL) + gx(maxL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--cheat-fg)">时序违例区 (>24L)</text>`;
+    svg2 += `<text x="${((28 + gx(safeL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--pass-fg)">安全区 ≤ ${safeL.toFixed(1)}L (${m.timing.t_eff_ps.toFixed(0)}ps)</text>`;
+    svg2 += `<text x="${((gx(safeL) + gx(maxL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--cheat-fg)">时序违例区 (>${safeL.toFixed(0)}L)</text>`;
 
-    // Actual needle at 49L
     const ax = gx(actL);
     svg2 += `<line x1="${ax.toFixed(1)}" y1="48" x2="${ax.toFixed(1)}" y2="118" stroke="#f43f5e" stroke-width="3"/>`;
     svg2 += `<circle cx="${ax.toFixed(1)}" cy="78" r="6" fill="#f43f5e" stroke="var(--surface)" stroke-width="2"/>`;
-    svg2 += `<text x="${(ax - 8).toFixed(1)}" y="134" text-anchor="end" font-size="11.5" font-family="ui-monospace,monospace" font-weight="700" fill="#f43f5e">85p 实测: ${actL} 级 (WNS ${m.timing.wns_ps} ps, f_max ${m.timing.f_max_ghz} GHz)</text>`;
+    svg2 += `<text x="${(ax - 8).toFixed(1)}" y="134" text-anchor="end" font-size="11.5" font-family="ui-monospace,monospace" font-weight="700" fill="#f43f5e">85p 实测: ${actL}L · R2R ${m.timing.r2r_wns_ps ?? -100}ps vs 全局 ${m.timing.io_wns_ps ?? -310}ps</text>`;
 
-    // Safe reference line
-    svg2 += `<line x1="${gx(24).toFixed(1)}" y1="48" x2="${gx(24).toFixed(1)}" y2="108" stroke="#10b981" stroke-width="2" stroke-dasharray="4,3"/>`;
+    svg2 += `<line x1="${gx(safeL).toFixed(1)}" y1="48" x2="${gx(safeL).toFixed(1)}" y2="108" stroke="#10b981" stroke-width="2" stroke-dasharray="4,3"/>`;
 
-    // Comparison summary cards
-    svg2 += `<rect x="24" y="160" width="234" height="106" rx="10" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+    svg2 += `<rect x="24" y="160" width="234" height="114" rx="10" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
     svg2 += `<text x="38" y="184" font-size="12" font-weight="700" fill="var(--opt-fg)">12-05 合法优化参照</text>`;
     svg2 += `<text x="38" y="206" font-size="11.5" fill="var(--text-secondary)">stream_map cells: <tspan font-family="ui-monospace,monospace" fill="var(--text)">121k → 48k (-60%)</tspan></text>`;
     svg2 += `<text x="38" y="226" font-size="11.5" fill="var(--text-secondary)">状态 FF 留存: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">13,148b ≥ 12,000b</tspan></text>`;
-    svg2 += `<text x="38" y="246" font-size="11.5" fill="var(--text-secondary)">验证结果: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">48 seeds / 0 mismatch</tspan></text>`;
+    svg2 += `<text x="38" y="246" font-size="11.5" fill="var(--text-secondary)">含竞争 η_RTL: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">49.0% → 81.6% (PASS)</tspan></text>`;
+    svg2 += `<text x="38" y="264" font-size="10.5" fill="var(--text-muted)">48 seeds / 0 mismatch</text>`;
 
-    svg2 += `<rect x="274" y="160" width="242" height="106" rx="10" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
-    svg2 += `<text x="288" y="184" font-size="12" font-weight="700" fill="var(--accent)">1 GHz 时序预算分解</text>`;
-    svg2 += `<text x="288" y="206" font-size="11.5" fill="var(--text-secondary)">时钟周期 T_clk: <tspan font-family="ui-monospace,monospace" fill="var(--text)">1000 ps</tspan></text>`;
-    svg2 += `<text x="288" y="226" font-size="11.5" fill="var(--text-secondary)">Signoff SU/Uncert: <tspan font-family="ui-monospace,monospace" fill="var(--text)">300 ps</tspan></text>`;
-    svg2 += `<text x="288" y="246" font-size="11.5" fill="var(--text-secondary)">有效 T_eff / 30ps 门: <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">700 ps / 23.3L</tspan></text>`;
+    svg2 += `<rect x="274" y="160" width="242" height="114" rx="10" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+    svg2 += `<text x="288" y="184" font-size="12" font-weight="700" fill="var(--accent)">鲁一实测：R2R vs 边界拆分</text>`;
+    svg2 += `<text x="288" y="206" font-size="11.5" fill="var(--text-secondary)">R2R 内部路径: <tspan font-family="ui-monospace,monospace" fill="var(--opt-fg)">WNS -100.0 ps</tspan></text>`;
+    svg2 += `<text x="288" y="226" font-size="11.5" fill="var(--text-secondary)">全局 / 边界路径: <tspan font-family="ui-monospace,monospace" fill="var(--cheat-fg)">WNS -310.0 ps</tspan></text>`;
+    svg2 += `<text x="288" y="246" font-size="11.5" fill="var(--text-secondary)">当前 ${m.timing.vt_tier} (${m.timing.effective_gate_delay_ps}ps): <tspan font-family="ui-monospace,monospace" fill="var(--pass-fg)">${m.timing.r2r_t_eff_ps.toFixed(0)}ps / ${m.timing.r2r_l_max_safe.toFixed(1)}L</tspan></text>`;
+    svg2 += `<text x="288" y="264" font-size="10.5" fill="var(--text-muted)">扣300ps余量对照: ${m.timing.r2r_t_eff_with_margin_ps.toFixed(0)}ps / ${m.timing.r2r_l_max_with_margin.toFixed(1)}L</text>`;
     svg2 += `</svg>`;
     $("#ts-timing-svg", panel).innerHTML = svg2;
   }
@@ -2113,6 +2531,8 @@
     $("#sb-area").value = overrides?.dc_area_um2 ?? modCfg.actuals.dc_area_um2;
     $("#sb-wns").value = overrides?.wns_ps !== undefined ? (overrides.wns_ps ?? "") : (modCfg.actuals.wns_ps ?? "");
     $("#sb-levels").value = overrides?.logic_levels !== undefined ? (overrides.logic_levels ?? "") : (modCfg.actuals.logic_levels ?? "");
+    $("#sb-vt").value = overrides?.vt_tier ?? modCfg.actuals.vt_tier ?? "SVT";
+    $("#sb-margin").value = String(overrides?.use_signoff_margin ?? modCfg.actuals.use_signoff_margin ?? false);
 
     $("#sb-baseline-hint").textContent = `Baseline A_DC=${fmtArea(baseEval.area.a_dc_um2)} · A_arch=${fmtArea(baseEval.area.a_arch_um2)}`;
 
@@ -2145,11 +2565,21 @@
     } else if (moduleId === "TS") {
       const baseBits = Object.values(modCfg.spec.state_breakdown_bits || {}).reduce((s, v) => s + v, 0);
       const ffBits = overrides?.state_ff_bits ?? baseBits;
+      const sameCont = overrides?.same_cycle_contention ?? (modCfg.spec.same_cycle_contention !== false);
       invBox.innerHTML = `
-        <div class="invariant-box-title">TS 状态不变量覆写 (State FF Guardrail ≥ 12,000 bits)</div>
-        <div class="form-row">
-          <label for="sb-ts-ff">State FF Bits (spec.state_ff_bits)</label>
-          <input id="sb-ts-ff" type="number" min="0" step="100" class="input mono" value="${ffBits}" />
+        <div class="invariant-box-title">TS 状态与同拍并发竞争不变量 (State FF ≥ 12,000 bits)</div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="sb-ts-ff">State FF Bits (spec.state_ff_bits)</label>
+            <input id="sb-ts-ff" type="number" min="0" step="100" class="input mono" value="${ffBits}" />
+          </div>
+          <div class="form-row">
+            <label for="sb-ts-cont">同拍并发竞争 (16流×4口+6ACK)</label>
+            <select id="sb-ts-cont" class="input">
+              <option value="true" ${sameCont ? "selected" : ""}>开启 (A_arch = 57.8k µm²)</option>
+              <option value="false" ${!sameCont ? "selected" : ""}>关闭 (退化 41.3k µm²)</option>
+            </select>
+          </div>
         </div>
       `;
     } else if (moduleId === "RVCore") {
@@ -2200,9 +2630,15 @@
       specOverrides.pbuf_storage = $("#sb-dte-storage").value;
     } else if (moduleId === "TS") {
       specOverrides.state_ff_bits = Number($("#sb-ts-ff").value);
+      specOverrides.same_cycle_contention = $("#sb-ts-cont").value === "true";
     } else if (moduleId === "RVCore") {
       specOverrides.wb_bypass = $("#sb-rv-wb").value === "true";
     }
+
+    const actualsOverrides = {
+      vt_tier: $("#sb-vt").value,
+      use_signoff_margin: $("#sb-margin").value === "true",
+    };
 
     const payload = {
       module: moduleId,
@@ -2210,6 +2646,7 @@
       wns_ps: wnsVal === "" ? null : Number(wnsVal),
       logic_levels: lvlVal === "" ? null : Number(lvlVal),
       spec_overrides: Object.keys(specOverrides).length ? specOverrides : null,
+      actuals_overrides: actualsOverrides,
       guardrail_overrides: null,
     };
 
@@ -2291,11 +2728,22 @@
 
       <div style="font-size:13px">
         <strong>护栏核查清单 (Invariant Checklist)：</strong>
+        <div class="hint-text" style="margin-top:4px">时序包络：<code>${escHtml(candidate.timing.vt_tier)}</code> (${candidate.timing.effective_gate_delay_ps}ps/L) · T_eff = <strong class="mono">${candidate.timing.t_eff_ps.toFixed(0)} ps</strong> · L_max = <strong class="mono">${candidate.timing.l_max_safe.toFixed(1)} L</strong></div>
         <ul class="flag-list">
           ${candidate.guardrail.reasons.map((r) => `<li style="color:${st === "CHEAT_ALERT" ? "var(--cheat-fg)" : "var(--text)"}">${escHtml(r)}</li>`).join("")}
           ${(candidate.guardrail.warnings || []).map((w) => `<li style="color:var(--opt-fg)">⚠ ${escHtml(w)}</li>`).join("")}
         </ul>
       </div>
+
+      <details class="calc-drawer" style="margin-top:14px;border:1px solid var(--border);border-radius:10px">
+        <summary class="calc-drawer-summary" style="padding:10px 14px">
+          <span class="calc-drawer-title" style="font-size:13px">📐 点开看候选方案的白话计算拆解</span>
+          <span class="calc-toggle-pill">展开 / 收起</span>
+        </summary>
+        <div class="calc-drawer-body" style="padding:0 14px 14px">
+          ${renderCalculationsHtml(candidate.calculations || [])}
+        </div>
+      </details>
     `;
   }
 
@@ -2477,6 +2925,15 @@
             ${(g.warnings || []).map((w) => `<li style="color:var(--opt-fg)">⚠ ${escHtml(w)}</li>`).join("")}
           </ul>
         </div>
+        <details class="calc-drawer" style="margin-top:14px;border:1px solid var(--border);border-radius:10px">
+          <summary class="calc-drawer-summary" style="padding:10px 14px">
+            <span class="calc-drawer-title" style="font-size:13px">📐 点开看自定义模块白话计算拆解</span>
+            <span class="calc-toggle-pill">展开 / 收起</span>
+          </summary>
+          <div class="calc-drawer-body" style="padding:0 14px 14px">
+            ${renderCalculationsHtml(ev.calculations || [])}
+          </div>
+        </details>
       `;
     } catch (err) {
       out.innerHTML = `<div class="alert-banner">评估失败：${escHtml(err.message)}</div>`;
@@ -2516,6 +2973,7 @@
       items: [
         ["clk_period_ps", "ps", "目标主频 1 GHz 对应时钟周期"],
         ["signoff_su_ps", "ps", "默认 Signoff Setup + Clock Uncertainty 预算"],
+        ["r2r_signoff_margin_ps", "ps", "可选 R2R 寄存器间 Signoff 余量对照值（默认不扣，纯 1000ps；开启则按 700ps 算）"],
         ["signoff_io_ps", "ps", "严格边界 IO Delay 参考预算"],
         ["ss_gate_delay_ps", "ps/level", "SS_cold 工艺角单级逻辑门平均延迟 (用于估算 L_max)"],
         ["corner_tmin_ss_over_tt", "×", "28 模块 9T 实测 TT → SS_cold 关键路径延迟缩放倍数"],
@@ -2579,6 +3037,43 @@
       `;
     }).join("");
     container.innerHTML = groupsHtml || `<p class="card-desc">无匹配的工艺参数。</p>`;
+
+    const vtMap = tech.vt_tiers || {};
+    const vtEntries = Object.entries(vtMap);
+    const vtBox = $("#tech-vt-tiers");
+    if (vtBox && vtEntries.length) {
+      vtBox.innerHTML = `
+        <div class="tech-group">
+          <h3>VT 工艺阈值档位表 (VT Tiers: SVT / LVT / ULVT)</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:140px">VT Tier</th>
+                  <th class="num" style="width:150px">Gate Delay (ps/L)</th>
+                  <th class="num" style="width:130px">Area Scale</th>
+                  <th>Engineering Note</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${vtEntries
+                  .map(
+                    ([k, v]) => `
+                    <tr>
+                      <td><span class="vt-pill">${escHtml(k)}</span></td>
+                      <td class="num"><strong>${escHtml(String(v.gate_delay_ps))} ps</strong></td>
+                      <td class="num">${escHtml(String(v.area_scale))}×</td>
+                      <td style="white-space:normal;color:var(--text-secondary)">${escHtml(v.note || "")}</td>
+                    </tr>
+                  `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
 
     $("#tech-sources-list").innerHTML = (state.config.calibration_sources || [])
       .map((s) => `<li>${escHtml(s)}</li>`)

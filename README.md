@@ -20,7 +20,7 @@ TSMC 12nm calibrated **PPA (Power, Performance, Area) Roofline** framework, zero
    - **Cmem (`memory_subsys`, ref)**: Validation reference highlighting FF-array vs. SRAM medium mismatch.
    - **Generic (`generic`)**: JSON-driven fallback evaluator for arbitrary future modules.
 3. **Timing & Frequency Ceilings**
-   - Computes effective combinational window $T_{\text{eff}}$, safe logic level ceiling $L_{\max}$, $f_{\max}$, and flags severe WNS / deep logic / IO boundary cliff / corner issues.
+   - Splits **R2R** internal paths (1000 ps default vs. 700 ps with 300 ps signoff margin comparison) from **IO / boundary** paths (`io_t_eff_ps`, `io_wns_ps`), resolves `vt_tiers` (`SVT` 30 ps / `LVT` 24 ps / `ULVT` 20 ps), and flags `R2R_vs_BOUNDARY_GAP`, `DEEP_LOGIC_LEVELS`, `SEVERE_WNS`, and `IO_BOUNDARY_CLIFF`.
 4. **Anti-Cheating Guardrails**
    - Classifies implementations into `PASS`, `OPTIMIZE_HIGH`, `ARCH_MISMATCH`, or `CHEAT_ALERT` (e.g., breaking Tier-1 floor $\eta_{\text{RTL}} > 100\%$ or shrinking buffers below Little's Law / state invariants).
 
@@ -73,7 +73,8 @@ python3 web_server.py --write-static-bootstrap
    - **DTE**: 6-ceiling bandwidth roofline curve (512B–32KB) with live sliders (`Cmem/Mmem`, `n_rv_writes`, `taskq_in`, `wostd`, `outch_pbuf`, `tx_credit d`, `InCh buf depth`) and real-time `CHEAT_ALERT` Little's Law guardrail banner.
    - **MU**: Log-log Compute-vs-Mmem Roofline (`W16A16 / W8A8 / W4A8` Batch=1 exact ridge @ 8 TB/s) + SRAM vs non-SRAM Logic (`37.9%`) breakdown.
    - **VU**: Log-log Compute-vs-Cmem Roofline (`128 GB/s`, `AI_ridge = 0.25–0.50`) with LLM kernel markers (`VecADD`, `RMSNorm`, `SwiGLU`, `Softmax`, `TopK`) + 6T SS vs 9T TT comparison.
-   - **TS**: State FF (`15.3 kb`) vs combinational bloat breakdown + 49L vs 24L timing violation gauge.
+   - **TS**: State FF (`15.3 kb`) + base comb (`26.1k`) + same-cycle contention (`16.5k`) vs. DC bloat (`60.3k`) + R2R (`-100 ps`) vs. boundary (`-310 ps`) timing gauge.
+   - **Plain-Chinese Term Guide & Step-by-Step Derivations**: 4-Tier glossary cards, `?` tooltips, expandable `📐 点开看具体怎么算的` calculation drawer across all modules/sandbox/custom builder, and live VT / 300ps margin toggles.
    - **RVCore**: Interactive IO boundary timing cliff (`-65 ps -> -692 ps`) + live DSAW dispatch ceiling calculator.
    - **Cmem**: Visual comparison of `32 KiB` FF scale array (`1.055 mm²`, `18.3×` SRAM floor) vs `1 MiB` Data SRAM (`1.26 mm²`).
 3. **防作弊体检台 (Guardrail & What-If Sandbox)**: One-click regression scenario cards (`dte_hack_1205`, `ts_opt_1205`, `dte_sram_upgrade`) and live DC candidate evaluator with invariant overrides.

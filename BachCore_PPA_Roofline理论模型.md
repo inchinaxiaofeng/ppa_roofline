@@ -69,7 +69,7 @@ $$P_{\min} = P_{\text{leak}}(A_{\text{std}}, A_{\text{sram}}, \text{VT}) + \alph
 | **1024 深 FF 阵列有效密度**（含 1024:1 Mux） | **4.02 $\mu\text{m}^2$/bit**（1.22 Seq + 2.80 Comb） | Cmem `cm_scale_sram`（$32\text{b}\times 1024\times 8$），**约 Cmem SRAM 的 27×** |
 | **组合标准单元均面积**（9T TT 1ns） | **0.28 – 0.29 $\mu\text{m}^2$/cell**（6T 收敛态约 $0.74\times$） | TS golden $0.282$、DTE verC comb $0.292$；VU 6T vs 9T 约 $0.74\times$ |
 | **Corner 缩放（`ss_cold` / `tt`）** | 面积中位数 **1.002×**（紧时序至 **1.13×**）；**Tmin 1.71×**（1.56–1.84×） | 28 模块 9T DC 对比（0.72V/-40°C vs 0.8V/25°C） |
-| **1 GHz Sign-off 有效拍预算** | 寄存器间 $T_{\text{eff}} \approx \mathbf{700\text{ ps}}$；边界 IO 路径 $\approx \mathbf{400\text{ ps}}$ | 后端 `600/600/300` 约束（IO 0.6 ns, SU 0.3 ns）；SS 单级逻辑 $\approx 25$–$35\text{ ps}$ $\Rightarrow$ 安全级数上限 **$L_{\max} \approx 20$–$28$ 级** |
+| **1 GHz Sign-off 有效拍预算（R2R vs IO + VT）** | 纯 R2R **$T_{\text{eff}} = 1000\text{ ps}$**（扣 300 ps 余量对照 $700\text{ ps}$）；边界 IO 路径 $\approx \mathbf{400\text{ ps}}$ | `SVT` 30 ps/级（33.3L / 23.3L）、`LVT` 24 ps/级（41.7L / 29.2L）、`ULVT` 20 ps/级（流程禁用参考）；后端 `600/600/300` 约束 |
 | **后端 Floorplan 膨胀系数 $\eta_{\text{FP}}^{-1}$** | 全核 **1.52×**（66% 综合利用率）；宏区 LEF 上限 **53%** | `BACH_CORE_TOP` $91.56\text{ mm}^2$ vs 50p DC $60.34\text{ mm}^2$；`mu_mm_lane_4x` $2.325/4.41\text{ mm}^2$ |
 
 ---
@@ -78,7 +78,7 @@ $$P_{\min} = P_{\text{leak}}(A_{\text{std}}, A_{\text{sram}}, \text{VT}) + \alph
 
 | 模块 | 主导物理瓶颈 | Tier-0 物理极限 $A_{\text{phys}}$ | Tier-1 微架构围栏 $A_{\text{arch}}$ | DC 实测 $A_{\text{DC}}$ (85p / 基线) | $\eta_{\text{arch}}$ | $\eta_{\text{RTL}}$ (MFU) | $\eta_{\text{total}}$ | 实测 WNS / 级数 | 核心诊断结论 |
 |---|---|---:|---:|---:|---:|---:|---:|---|---|
-| **TS** | 16 并发流仲裁 & 64 项 LUT 组合逻辑 | 28.2k $\mu\text{m}^2$ | 41.3k $\mu\text{m}^2$ | **118.1k $\mu\text{m}^2$** | 68.4% | **35.0%** | **23.9%** | **-310 ps** / **49 级** | **#1 合法 RTL 优化富矿**（状态仅 15.3 kb，>85% 为组合膨胀与深级数） |
+| **TS** | 16 并发流同拍竞争 & 64 项 LUT 组合逻辑 | 34.2k $\mu\text{m}^2$ | 57.8k $\mu\text{m}^2$ | **118.1k $\mu\text{m}^2$** | 59.1% | **49.0%** | **28.9%** | **-100 ps** *(R2R)*<br>**-310 ps** *(全局)* / **49 级** | **#1 合法 RTL 优化富矿**（状态仅 15.3 kb，含 16 流×4 口同拍竞争后仍有 >2× 组合膨胀） |
 | **DTE** | 时延隐藏 Buffer 容量（FF vs SRAM） | 246k $\mu\text{m}^2$ *(SRAM)* | 725k $\mu\text{m}^2$ *(FF-32)*<br>663k *(FF-min)* | **777.4k $\mu\text{m}^2$** *(TT)*<br>833.5k *(SS600)* | **34.0%** | **93.2%** | **31.7%** | 0 ps *(TT)*<br>**-500 ps** *(SS600)* | **FF 下已近极限（切 Buffer 即作弊）；唯一大降幅路径是 FF→SRAM** |
 | **RVCore** *(单核 / ×3)* | 边界 IO 时序 & 单线程 DSA 发射率 | 33.7k $\mu\text{m}^2$ | 47.9k $\mu\text{m}^2$ | **53.8k $\mu\text{m}^2$**<br>*(×3 = 161.4k)* | 70.3% | **89.0%** | **62.6%** | -65 ps *(IO 0.2)*<br>**-692 ps** *(IO 0.5)* | 面积已贴底（SRAM 占 46%）；核心矛盾在 **IO 0.5ns 边界时序** 与发射带宽 |
 | **VU** | 1024b 5 流水浮点算子 & 6T/9T 时序收敛 | 446k $\mu\text{m}^2$ | 658k $\mu\text{m}^2$ | **1.010 mm²** *(6T SS)*<br>1.360 mm² *(9T TT)* | 67.8% | **65.1%** *(6T)*<br>48.4% *(9T)* | **44.1%** | **-392 ps** *(6T)*<br>-67 ps *(9T inc)* | 算子占 69%；紧时序（600/600/300）推高 9T 面积 +35%，需优化关键路径 |
@@ -90,8 +90,8 @@ xychart-beta
     title "BachCore 各模块 PPA 效率对比 (百分比: 越低代表优化空间越大)"
     x-axis ["TS", "DTE", "VU(6T)", "Cmem(ref)", "RVCore", "MU(全)", "MU(纯逻辑)"]
     y-axis "效率 (%)" 0 --> 100
-    bar [23.9, 31.7, 44.1, 59.5, 62.6, 77.1, 37.9]
-    line [35.0, 93.2, 65.1, 90.8, 89.0, 94.9, 70.1]
+    bar [28.9, 31.7, 44.1, 59.5, 62.6, 77.1, 37.9]
+    line [49.0, 93.2, 65.1, 90.8, 89.0, 94.9, 70.1]
 ```
 
 *(柱状为总体物理效率 $\eta_{\text{total}} = A_{\text{phys}}/A_{\text{DC}}$，折线为同架构 RTL 效率 $\eta_{\text{RTL}} = A_{\text{arch}}/A_{\text{DC}}$。可见 **TS** 两条线都低 → RTL 改造立竿见影；**DTE** 折线 93.2% 但柱状 31.7% → 必须改存储介质 FF→SRAM，强砍 RTL 必触作弊红线。)*
@@ -106,12 +106,12 @@ xychart-beta
 - **面积 Roofline**：
   1. **最小状态寄存下界**：把 `TS_MAS` 全部架构状态逐项求和（Stream Map 16 槽含 $3\times 64\text{b}$ 位图 $\approx 4,192\text{b}$ + Task LUT $3,840\text{b}$ + Router Lite $2,304\text{b}$ + Done Pairing $2,688\text{b}$ + TaskGen $1,296\text{b}$ + Fire/Credit $1,332\text{b}$）得总状态位 $B_{\text{state}} \approx \mathbf{15.3\text{ kb}}$：
      $$A_{\text{seq,min}} = B_{\text{state}} \cdot a_{\text{ff,gated}} \approx 15,652 \times 0.97 \approx \mathbf{15.2\text{k}\ \mu\text{m}^2}$$
-  2. **组合逻辑下界**：16 路年龄优先级仲裁 + 64 项 LUT 查表 + $16\times 64$ 位图掩码更新，物理紧凑实现需 45k 组合单元（$A_{\text{comb,phys}} \approx 13.1\text{k}\ \mu\text{m}^2$），常规多端口并行查表约 90k 单元（$26.1\text{k}\ \mu\text{m}^2$）。
-  3. **总下界**：$A_{\text{phys}} \approx \mathbf{28.2\text{k}\ \mu\text{m}^2}$，$A_{\text{arch}} \approx \mathbf{41.3\text{k}\ \mu\text{m}^2}$。
+  2. **组合逻辑与同拍竞争下界**：16 路年龄优先级仲裁 + 64 项 LUT 查表 + $16\times 64$ 位图掩码更新（基础 45k 物理 / 90k 架构单元 $\rightarrow$ $13.1\text{k}$ / $26.1\text{k}\,\mu\text{m}^2$），叠加 16 流 × 4 查表端口同拍并发竞争与 6 路 ACK 仲裁（物理 $5.9\text{k}$ / 架构 $16.5\text{k}\,\mu\text{m}^2$）。
+  3. **总下界**：$A_{\text{phys}} \approx \mathbf{34.2\text{k}\ \mu\text{m}^2}$，$A_{\text{arch}} \approx \mathbf{57.8\text{k}\ \mu\text{m}^2}$。
 - **时序与吞吐 Roofline**：
-  - 关键路径实测高达 **49 级逻辑**（85p WNS **-310 ps** 越过 -300 ps 门禁），远超 12nm SS 1 GHz 安全上限 $L_{\max} \approx 24$ 级；且 `TS_RV_LATENCY.md` 标明 TS 固定占用 **5 拍**触发链路延迟，直接计入 DTE InCh Buffer 最小深度。
+  - 鲁一实测纯 R2R 内部路径 WNS 仅 **-100 ps**，全局/边界路径拉低至 **-310 ps**（49 级逻辑），超过 SVT 1 GHz 安全上限 $L_{\max} \approx 33.3$ 级（纯 1000 ps；扣 300 ps 余量对照为 $23.3$ 级）；且 `TS_RV_LATENCY.md` 标明 TS 固定占用 **5 拍**触发链路延迟，直接计入 DTE InCh Buffer 最小深度。
 - **实测诊断 & 基准围栏**：
-  - 85p DC 实测 **$118.1\text{k}\ \mu\text{m}^2$（394.5k 实例）**，是 `verC`（46.5k）的 2.54×，**$\eta_{\text{RTL}} = 35.0\%$**！这与 12-05 Yosys 优化把 `stream_map` 从 121k 砍到 48k 单元（FF 仅减 16%）高度吻合。
+  - 85p DC 实测 **$118.1\text{k}\ \mu\text{m}^2$（394.5k 实例）**，是 `verC`（46.5k）的 2.54×，计入同拍竞争后 **$\eta_{\text{RTL}} = 49.0\%$**（`ts_opt_1205` 减至 70.9k 后 $\eta_{\text{RTL}} = 81.6\%$ `PASS`），仍与 12-05 Yosys 无损瘦身案例高度吻合。
   - **防作弊红线**：任何合法 TS 优化不得使状态 FF 低于 $\sim 12\text{k}$–$15\text{k}$ bits（否则破坏 16 并发流保序与 64 任务链语义）。
 
 ---
