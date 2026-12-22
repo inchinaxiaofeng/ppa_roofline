@@ -203,6 +203,16 @@ def handle_evaluate_request(config: Dict[str, Any], body: Dict[str, Any]) -> Tup
         "t_eff_ps": round(cand_eval.timing.t_eff_ps - baseline_eval.timing.t_eff_ps, 2),
         "l_max_safe": round(cand_eval.timing.l_max_safe - baseline_eval.timing.l_max_safe, 2),
         "r2r_l_max_safe": round(cand_eval.timing.r2r_l_max_safe - baseline_eval.timing.r2r_l_max_safe, 2),
+        "l_min_info": (
+            cand_eval.timing.l_min_info - baseline_eval.timing.l_min_info
+            if (cand_eval.timing.l_min_info is not None and baseline_eval.timing.l_min_info is not None)
+            else None
+        ),
+        "t_min_phys_ss_ps": (
+            round(cand_eval.timing.t_min_phys_ss_ps - baseline_eval.timing.t_min_phys_ss_ps, 2)
+            if (cand_eval.timing.t_min_phys_ss_ps is not None and baseline_eval.timing.t_min_phys_ss_ps is not None)
+            else None
+        ),
         "status_before": baseline_eval.guardrail.status,
         "status_after": cand_eval.guardrail.status,
         "status_changed": baseline_eval.guardrail.status != cand_eval.guardrail.status,

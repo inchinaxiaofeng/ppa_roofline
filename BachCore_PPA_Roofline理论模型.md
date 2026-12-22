@@ -72,6 +72,19 @@ $$P_{\min} = P_{\text{leak}}(A_{\text{std}}, A_{\text{sram}}, \text{VT}) + \alph
 | **1 GHz Sign-off 有效拍预算（R2R vs IO + VT）** | 纯 R2R **$T_{\text{eff}} = 1000\text{ ps}$**（扣 300 ps 余量对照 $700\text{ ps}$）；边界 IO 路径 $\approx \mathbf{400\text{ ps}}$ | `SVT` 30 ps/级（33.3L / 23.3L）、`LVT` 24 ps/级（41.7L / 29.2L）、`ULVT` 20 ps/级（流程禁用参考）；后端 `600/600/300` 约束 |
 | **后端 Floorplan 膨胀系数 $\eta_{\text{FP}}^{-1}$** | 全核 **1.52×**（66% 综合利用率）；宏区 LEF 上限 **53%** | `BACH_CORE_TOP` $91.56\text{ mm}^2$ vs 50p DC $60.34\text{ mm}^2$；`mu_mm_lane_4x` $2.325/4.41\text{ mm}^2$ |
 
+### 2.4 第一性原理时序下界（$L_{\min,\text{info}}$ 与 $T_{\min,\text{phys}}$）
+
+从模块 Spec 的扇入/位宽对数信息论下界推导最少逻辑级数 $L_{\min,\text{info}}$，叠加触发器固定开销 $t_{\text{clkq+su}}$（60 ps SS / 35 ps TT）、门级延迟 $t_{\text{gate}}(\text{VT})$、由 $\sqrt{A_{\text{arch}}}$ 估算的块内互连跨度 $t_{\text{wire}}$（28 ps/mm SS、16 ps/mm TT）及片上读路径 SRAM 宏底线 $t_{\text{SRAM}}$（720 ps SS / 420 ps TT），得到单拍 R2R 第一性原理时序下界：
+
+$$T_{\min,\text{phys}} = \max\!\Big(t_{\text{clkq+su}} + L_{\min,\text{info}}\cdot t_{\text{gate}} + t_{\text{wire}},\;\; t_{\text{SRAM}} + 0.5\cdot L_{\min,\text{info}}\cdot t_{\text{gate}} + t_{\text{wire}}\Big)$$
+
+- **RVCore 边界必打拍证明**：RVCore 的 16 级理论下界 $T_{\min,\text{phys,SS}} \approx \mathbf{546.1\text{ ps}} > 400\text{ ps}$（`IO 0.5ns + SU 0.1ns` 剩余窗口），直接从物理上证明不切边界寄存器打拍必然违例（触发 `PHYS_TIMING_EXCEEDS_IO_WINDOW`）。
+- **TS 级数膨胀标尺**：TS 实测 49 级逻辑相对 16 级树形下界存在 **$3.06\times$ 级数膨胀**（R2R 时序效率 $\eta_{\text{timing,R2R}} \approx 49.7\%$），指出组合树化与同拍仲裁拆平的明确收益。
+- **Cmem 宏读校验**：Cmem 128 KB SRAM 宏直接落在读路径上，$T_{\min,\text{phys,SS}} \approx \mathbf{897.6\text{ ps}}$（TT $523.1\text{ ps}$），对比实测 $1032.8\text{ ps}$ 给出 $\eta_{\text{timing,R2R}} \approx 86.9\%$。
+
+> [!NOTE]
+> 时序受单条长尾路径与跨模块线长支配，$T_{\min,\text{phys}}$ 仅用作 R2R 理论下界与级数膨胀标尺（`depth_bloat_ratio = L_DC / L_min,info`），不作精确 WNS 预测。
+
 ---
 
 ## 3. 五大核心模块总览与效率排行

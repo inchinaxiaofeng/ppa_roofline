@@ -4,15 +4,15 @@
 
 ## 1. Module Efficiency & Guardrail Summary
 
-| Module | Archetype | VT | Tier-0 $A_{\text{phys}}$ | Tier-1 $A_{\text{arch}}$ | DC $A_{\text{DC}}$ | FP Bound | $\eta_{\text{arch}}$ | $\eta_{\text{RTL}}$ | $\eta_{\text{total}}$ | R2R / IO WNS / Levels | Guardrail |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| **TS** | `scheduler` | `SVT` | 34.2k µm² | 57.8k µm² | 118.1k µm² | 179.5k µm² | 59.1% | **48.9%** | 28.9% | R2R -100.0 / IO -310.0 ps / 49L | `OPTIMIZE_HIGH` |
-| **DTE** | `dma` | `SVT` | 246.2k µm² | 724.7k µm² | 777.4k µm² | 1.18 mm² | 34.0% | **93.2%** | 31.7% | R2R 0.0 / IO -500.0 ps / 24L | `ARCH_MISMATCH` |
-| **RVCore** | `scalar_core` | `SVT` | 33.7k µm² | 47.9k µm² | 53.8k µm² | 81.8k µm² | 70.3% | **89.0%** | 62.6% | R2R -65.0 / IO -692.4 ps / 36L | `PASS` |
-| **VU** | `vector_dsa` | `SVT` | 446.0k µm² | 658.2k µm² | 1.01 mm² | 1.54 mm² | 67.8% | **65.1%** | 44.1% | R2R -392.0 / IO — ps / 30L | `PASS` |
-| **MU** | `matrix_dsa` | `SVT` | 34.62 mm² | 42.58 mm² | 44.87 mm² | 70.56 mm² | 81.3% | **94.9%** | 77.1% | — / — | `PASS` |
-| &nbsp;&nbsp;↳ **MU (Logic-only)** | `non-SRAM` | `SVT` | 2.91 mm² | 5.38 mm² | 7.67 mm² | — | 54.1% | **70.1%** | **37.9%** | — | `OPTIMIZE_LOGIC` |
-| *Cmem (ref)* | `memory_subsys` | `SVT` | 1.52 mm² | 2.31 mm² | 2.55 mm² | 3.88 mm² | 65.5% | **90.8%** | 59.5% | R2R -32.8 / IO — ps / 24L | `ARCH_MISMATCH` |
+| Module | Archetype | VT | Tier-0 $A_{\text{phys}}$ | Tier-1 $A_{\text{arch}}$ | DC $A_{\text{DC}}$ | FP Bound | $\eta_{\text{arch}}$ | $\eta_{\text{RTL}}$ | $\eta_{\text{total}}$ | R2R / IO WNS / Levels | $T_{\min,\text{phys}}$ / $L_{\min}$ | Guardrail |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
+| **TS** | `scheduler` | `SVT` | 34.2k µm² | 57.8k µm² | 118.1k µm² | 179.5k µm² | 59.1% | **48.9%** | 28.9% | R2R -100.0 / IO -310.0 ps / 49L | 547ps SS / 16L (3.06×) | `OPTIMIZE_HIGH` |
+| **DTE** | `dma` | `SVT` | 246.2k µm² | 724.7k µm² | 777.4k µm² | 1.18 mm² | 34.0% | **93.2%** | 31.7% | R2R 0.0 / IO -500.0 ps / 24L | 474ps SS / 13L (1.85×) | `ARCH_MISMATCH` |
+| **RVCore** | `scalar_core` | `SVT` | 33.7k µm² | 47.9k µm² | 53.8k µm² | 81.8k µm² | 70.3% | **89.0%** | 62.6% | R2R -65.0 / IO -692.4 ps / 36L | 546ps SS / 16L (2.25×) | `PASS` |
+| **VU** | `vector_dsa` | `SVT` | 446.0k µm² | 658.2k µm² | 1.01 mm² | 1.54 mm² | 67.8% | **65.1%** | 44.1% | R2R -392.0 / IO — ps / 30L | 623ps SS / 18L (1.67×) | `PASS` |
+| **MU** | `matrix_dsa` | `SVT` | 34.62 mm² | 42.58 mm² | 44.87 mm² | 70.56 mm² | 81.3% | **94.9%** | 77.1% | — / — | 543ps SS / 10L | `PASS` |
+| &nbsp;&nbsp;↳ **MU (Logic-only)** | `non-SRAM` | `SVT` | 2.91 mm² | 5.38 mm² | 7.67 mm² | — | 54.1% | **70.1%** | **37.9%** | — | — | `OPTIMIZE_LOGIC` |
+| *Cmem (ref)* | `memory_subsys` | `SVT` | 1.52 mm² | 2.31 mm² | 2.55 mm² | 3.88 mm² | 65.5% | **90.8%** | 59.5% | R2R -32.8 / IO — ps / 24L | 898ps SS / 9L (2.67×) | `ARCH_MISMATCH` |
 
 ## 2. Per-Module Roofline Breakdown
 
@@ -21,6 +21,7 @@
 - **Area Roofline**: $A_{\text{phys}}$ = 34.2k µm², $A_{\text{arch}}$ = 57.8k µm², $A_{\text{DC}}$ = 118.1k µm², $A_{\text{FP,bound}}$ = 179.5k µm² ($\eta_{\text{arch}}$ = 59.1%, $\eta_{\text{RTL}}$ = 48.9%, $\eta_{\text{total}}$ = 28.9%)
 - **Throughput / BW Roofline**: Control-plane scheduler: 16 streams, 64 Task LUT, 5T trigger latency into DTE InCh.
 - **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 1000 ps ($L_{\max}$ ≈ 33.3L) | R2R = 1000 ps (33.3L, WNS -100.0 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 700 ps (23.3L, WNS -310.0 ps) | $f_{\max}$ = 0.76 GHz | Flags: SEVERE_WNS (-310.0 ps < -300 ps gate), R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps), DEEP_LOGIC_LEVELS (49 > safe 33.3)
+- **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **16L** (⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]) | $T_{\min,\text{phys}}$ = **546.7 ps** SS / **318.9 ps** TT ($f_{\max,\text{phys}}$ = 1.83 GHz, $t_{\text{wire}}$ = 6.7 ps SS) | Depth Bloat = **3.06×** | $\eta_{\text{timing,R2R}}$ = **49.7%**
 - **Warnings**: SEVERE_WNS (-310.0 ps < -300 ps gate); R2R_vs_BOUNDARY_GAP (R2R=-100.0 ps vs IO/Boundary=-310.0 ps); DEEP_LOGIC_LEVELS (49 > safe 33.3)
 - **Derivation Summary**:
   - `状态触发器底线 A_seq,min`: A_seq,min = Σ(状态位) × a_ff_gated → **15.2k µm²** (16 路并发流映射、64 项 Task LUT 与双 ACK 配对必须保留的状态寄存器面积。)
@@ -30,6 +31,7 @@
   - `控制面触发延迟约束`: T_trigger = 5 拍（直连 DTE InCh 最小缓存地板） → **5T 触发链路延迟** (TS 发出调度触发到 DTE 启动搬运需经 5 拍链路，直接计入 DTE Little's Law 最小深度。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-100.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
+  - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=546.7ps SS / 318.9ps TT (f_max,phys=1.83 GHz · 级数膨胀 3.06× · η_timing,R2R=49.7%)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
   - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **OPTIMIZE_HIGH（高 ROI 合法优化空间）** (eta_rtl=49.0% < 50% (>2x area bloat vs Tier-1 floor; high-ROI legal RTL optimization target))
 
 ### DTE — DTE (Data Transfer Engine) (`u_dte_dsa`)
@@ -37,6 +39,7 @@
 - **Area Roofline**: $A_{\text{phys}}$ = 246.2k µm², $A_{\text{arch}}$ = 724.7k µm², $A_{\text{DC}}$ = 777.4k µm², $A_{\text{FP,bound}}$ = 1.18 mm² ($\eta_{\text{arch}}$ = 34.0%, $\eta_{\text{RTL}}$ = 93.2%, $\eta_{\text{total}}$ = 31.7%)
 - **Throughput / BW Roofline**: Peak 256 B/T uni (512 B/T bi); Mmem wostd=32 -> 248.24 B/T, OutCh pbuf=32 -> 248.24 B/T, 4KB InCh TaskQ=2 -> Cmem 227.6 / Mmem 146.3 B/T.
 - **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 1000 ps ($L_{\max}$ ≈ 33.3L) | R2R = 1000 ps (33.3L, WNS 0.0 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 700 ps (23.3L, WNS -500.0 ps) | $f_{\max}$ = 1.00 GHz | Flags: R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps), SS600_WNS_ALERT (-500.0 ps)
+- **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **13L** (⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)) | $T_{\min,\text{phys}}$ = **473.8 ps** SS / **276.1 ps** TT ($f_{\max,\text{phys}}$ = 2.11 GHz, $t_{\text{wire}}$ = 23.8 ps SS) | Depth Bloat = **1.85×** | $\eta_{\text{timing,R2R}}$ = **47.4%**
 - **Power Anchor**: **93.61 mW**
 - **Warnings**: out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T); R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps); SS600_WNS_ALERT (-500.0 ps)
 - **Derivation Summary**:
@@ -45,6 +48,7 @@
   - `6 条带宽天花板取最小值`: Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发) → **16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T** (大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
+  - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=473.8ps SS / 276.1ps TT (f_max,phys=2.11 GHz · 级数膨胀 1.85× · η_timing,R2R=47.4%)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
   - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **ARCH_MISMATCH（架构/存储介质错配）** (eta_arch=34.0% < 50% while eta_rtl=93.2% (RTL near microarch limit; architectural/storage-medium upgrade required))
 
   | DTE Operating Point | Effective BW (B/T) | Active Ceiling |
@@ -59,14 +63,16 @@
 - **Guardrail**: `PASS` (`legal=True`) — Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%)
 - **Area Roofline**: $A_{\text{phys}}$ = 33.7k µm², $A_{\text{arch}}$ = 47.9k µm², $A_{\text{DC}}$ = 53.8k µm², $A_{\text{FP,bound}}$ = 81.8k µm² ($\eta_{\text{arch}}$ = 70.3%, $\eta_{\text{RTL}}$ = 89.0%, $\eta_{\text{total}}$ = 62.6%)
 - **Throughput / BW Roofline**: Single-thread DSAW dispatch (7KB pkt, 20 writes): ideal 286.7 B/T (25T), real FW w/o WB bypass 103.9 B/T (69T vs <= 28T for 256 B/T).
-- **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 400 ps ($L_{\max}$ ≈ 13.3L) | R2R = 1000 ps (33.3L, WNS -65.0 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 400 ps (13.3L, WNS -692.4 ps) | $f_{\max}$ = 0.59 GHz | Flags: SEVERE_WNS (-692.4 ps < -300 ps gate), R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps), DEEP_LOGIC_LEVELS (36 > safe 13.3), IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)
-- **Warnings**: SEVERE_WNS (-692.4 ps < -300 ps gate); R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps); DEEP_LOGIC_LEVELS (36 > safe 13.3); IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)
+- **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 400 ps ($L_{\max}$ ≈ 13.3L) | R2R = 1000 ps (33.3L, WNS -65.0 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 400 ps (13.3L, WNS -692.4 ps) | $f_{\max}$ = 0.59 GHz | Flags: SEVERE_WNS (-692.4 ps < -300 ps gate), R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps), DEEP_LOGIC_LEVELS (36 > safe 13.3), IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps), PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=546.1 ps > IO T_eff=400 ps; registering IO boundary mandatory)
+- **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **16L** (32b前缀加法(6) + 32项RF读(5) + 2发射译码/旁路/DTCM选择(5)) | $T_{\min,\text{phys}}$ = **546.1 ps** SS / **318.5 ps** TT ($f_{\max,\text{phys}}$ = 1.83 GHz, $t_{\text{wire}}$ = 6.1 ps SS) | Depth Bloat = **2.25×** | $\eta_{\text{timing,R2R}}$ = **51.3%**
+- **Warnings**: SEVERE_WNS (-692.4 ps < -300 ps gate); R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps); DEEP_LOGIC_LEVELS (36 > safe 13.3); IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps); PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=546.1 ps > IO T_eff=400 ps; registering IO boundary mandatory)
 - **Derivation Summary**:
   - `TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）`: A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180 → **A_sram_lef=24.9k µm²（占 DC 46.3%），物理下界=17.7k µm²** (8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。)
   - `标量核逻辑 + SRAM 四层总面积`: A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k → **A_phys=33.7k µm², A_arch=47.9k µm², η_RTL=89.0%** (单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐。)
   - `单线程 DSAW 指令派发上限`: Θ_RV = Packet_Bytes / (T_setup + c_wr × n_writes) → **当前固件 103.9 B/T（需 ≤28T 才喂满 256 B/T）** (无 WB 旁路时 3.2 拍/写会拖慢 DTE；加写回旁路或模板化写可降到 1.0 拍/写（286.7 B/T）。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-65.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=400ps (L_max,IO=13.3级), IO/全局 WNS=-692.4 ps** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
+  - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=546.1ps SS / 318.5ps TT (f_max,phys=1.83 GHz · 级数膨胀 2.25× · η_timing,R2R=51.3%)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 4KB ITCM + 8KB DTCM 含 SRAM 宏访问（未打拍直读受 720ps SS / 420ps TT 宏底线约束）。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
   - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **PASS（合法通过）** (Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%))
 
 ### VU — VU (Vector Unit DSA) (`u_vu_dsa`)
@@ -74,6 +80,7 @@
 - **Area Roofline**: $A_{\text{phys}}$ = 446.0k µm², $A_{\text{arch}}$ = 658.2k µm², $A_{\text{DC}}$ = 1.01 mm², $A_{\text{FP,bound}}$ = 1.54 mm² ($\eta_{\text{arch}}$ = 67.8%, $\eta_{\text{RTL}}$ = 65.1%, $\eta_{\text{total}}$ = 44.1%)
 - **Throughput / BW Roofline**: Peak 32 GOPS (FP32) / 64 GOPS (BF16) vs 128 GB/s Cmem uni-BW (256 GB/s bi) -> AI_ridge = 0.25–0.50 Ops/Byte.
 - **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 1000 ps ($L_{\max}$ ≈ 33.3L) | R2R = 1000 ps (33.3L, WNS -392.0 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 700 ps (23.3L, WNS —) | $f_{\max}$ = 0.72 GHz | Flags: SEVERE_WNS (-392.0 ps < -300 ps gate), VU_6T_UNCONVERGED (9T convergence adds +35% area)
+- **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **18L** (FP32尾数CSA树⌈log₁.₅(24)⌉=8 + 对齐/LZA(5) + 24b前缀舍入(5)) | $T_{\min,\text{phys}}$ = **622.7 ps** SS / **363.0 ps** TT ($f_{\max,\text{phys}}$ = 1.61 GHz, $t_{\text{wire}}$ = 22.7 ps SS) | Depth Bloat = **1.67×** | $\eta_{\text{timing,R2R}}$ = **44.7%**
 - **Warnings**: SEVERE_WNS (-392.0 ps < -300 ps gate); VU_6T_UNCONVERGED (9T convergence adds +35% area)
 - **Derivation Summary**:
   - `向量寄存器堆 VRF + MRF (64KB + 4KB)`: A_sram_lef = 32×VRF(3,922) + 4×MRF(2,674)；A_sram_phys = bits × a_sram_med → **A_sram_lef=136.2k µm² vs 物理下界 83.6k µm²** (36 颗窄小 SRAM 宏支撑 1024b 向量并行读写，付出约 52.6k µm² 多 Bank 外围开销。)
@@ -81,6 +88,7 @@
   - `计算-访存脊点 AI_ridge`: AI_ridge = 峰值算力 (GOPS) / Cmem 单向带宽 (GB/s) → **AI_ridge = 0.25 (FP32) / 0.50 (BF16) Ops/Byte** (VecADD/TopK 等低算术强度算子卡在 128 GB/s 带宽墙，须通过算子融合跨过脊点。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-392.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
+  - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=622.7ps SS / 363.0ps TT (f_max,phys=1.61 GHz · 级数膨胀 1.67× · η_timing,R2R=44.7%)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 R2R 数据通路按 18 级计；68KB VRF/MRF SRAM 宏读取另有 720ps SS / 420ps TT 访问底线。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
   - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **PASS（合法通过）** (Legal implementation within Tier-1 guardrail (eta_rtl=65.1%, eta_arch=67.8%))
 
 ### MU — MU + Mmem (Matrix Unit & Matrix Memory) (`u_mu_mm_top`)
@@ -88,6 +96,7 @@
 - **Area Roofline**: $A_{\text{phys}}$ = 34.62 mm², $A_{\text{arch}}$ = 42.58 mm², $A_{\text{DC}}$ = 44.87 mm², $A_{\text{FP,bound}}$ = 70.56 mm² ($\eta_{\text{arch}}$ = 81.3%, $\eta_{\text{RTL}}$ = 94.9%, $\eta_{\text{total}}$ = 77.1%)
 - **Throughput / BW Roofline**: Batch=1 GEMV exact Ridge Point (100% util) across W16A16 (8 TFLOPS), W8A8 (16 TOPS), W4A8 (32 TOPS) @ 8 TB/s Mmem; Cmem min-tile ratio 0.50T rd / 0.50T wr.
 - **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 1000 ps ($L_{\max}$ ≈ 33.3L) | R2R = 1000 ps (33.3L, WNS —; w/ 300ps margin: 700 ps / 23.3L) | IO = 700 ps (23.3L, WNS —) | Flags: none
+- **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **10L** ((⌈log₁.₅(K=128)⌉=12+7指数对齐/FP32累加)/2级流水) | $T_{\min,\text{phys}}$ = **542.7 ps** SS / **314.4 ps** TT ($f_{\max,\text{phys}}$ = 1.84 GHz, $t_{\text{wire}}$ = 182.7 ps SS)
 - **Warnings**: Non-SRAM logic efficiency is low (eta_logic_total=37.9%, eta_logic_rtl=70.1%); DW_fifo accounts for ~42% of HAPPA logic
 - **Derivation Summary**:
   - `36 MiB Mmem SRAM LEF 与后端宏填充墙`: A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC) → **A_FP,bound = 70.56 mm²（8.4×8.4 mm）** (36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地。)
@@ -95,6 +104,7 @@
   - `Batch=1 LLM Decode 精确 Ridge 对齐`: 所需权重带宽 = MAC/T × weight_bytes 与 Mmem 8,192 B/T 比对 → **三档精度均为 100% 精确 Ridge 匹配（8.19 / 16.38 / 32.77 TOPS）** (MAC 算力墙与 8 TB/s Mmem 带宽墙在 Batch=1 时精准交汇；Cmem 最小原语仅耗 0.50T 读 / 0.50T 写。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=—** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
+  - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=542.7ps SS / 314.4ps TT (f_max,phys=1.84 GHz)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 36MiB Mmem 宏读取已由流水级隔离（720ps SS / 420ps TT）；大阵列跨度线长是关键物理项。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
   - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **PASS（合法通过）** (Legal implementation within Tier-1 guardrail (eta_rtl=94.9%, eta_arch=81.3%))
 
   | Precision Mode | Weight (B) | MAC/T | Peak TOPS | Req BW (B/T) | Mmem BW (B/T) | Batch=1 Util |
@@ -108,12 +118,14 @@
 - **Area Roofline**: $A_{\text{phys}}$ = 1.52 mm², $A_{\text{arch}}$ = 2.31 mm², $A_{\text{DC}}$ = 2.55 mm², $A_{\text{FP,bound}}$ = 3.88 mm² ($\eta_{\text{arch}}$ = 65.5%, $\eta_{\text{RTL}}$ = 90.8%, $\eta_{\text{total}}$ = 59.5%)
 - **Throughput / BW Roofline**: Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array; FF scale array is 18.3x SRAM physical floor.
 - **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 1000 ps ($L_{\max}$ ≈ 33.3L) | R2R = 1000 ps (33.3L, WNS -32.8 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 700 ps (23.3L, WNS —) | $f_{\max}$ = 0.97 GHz | Flags: MINOR_WNS (-32.8 ps)
+- **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **9L** (⌈log₂(8Bank)⌉=3 + ECC异或树(4) + 数据/Scale选通(2)) | $T_{\min,\text{phys}}$ = **897.6 ps** SS / **523.1 ps** TT ($f_{\max,\text{phys}}$ = 1.11 GHz, $t_{\text{wire}}$ = 42.6 ps SS) | Depth Bloat = **2.67×** | $\eta_{\text{timing,R2R}}$ = **86.9%**
 - **Warnings**: MINOR_WNS (-32.8 ps)
 - **Derivation Summary**:
   - `1 MiB Data SRAM vs 32 KiB Scale FF 介质失配`: 膨胀倍数 = Scale_FF 实测面积 (4.02 µm²/b) / SRAM 物理下界 (0.22 µm²/b) → **Scale FF 膨胀 18.3×（几乎等于 32 倍容量的 Data SRAM！）** (1024 深阵列强行用 FF 会触发巨大的译码与多路选择树，换成紧凑 SRAM 可立省 ~1.00 mm²。)
   - `存储子系统带宽与容量参考`: Data SRAM 64×1024×138b + Scale 8×1024×32b → **实测 18.3× 触发 ARCH_MISMATCH 交叉验证** (用作校准整个 PPA Roofline 存储密度模型可信度的教科书级对照样本。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-32.8 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
+  - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=897.6ps SS / 523.1ps TT (f_max,phys=1.11 GHz · 级数膨胀 2.67× · η_timing,R2R=86.9%)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 128KB SRAM 宏直接落在读关键路径上（720ps SS / 420ps TT 宏访问底线主导总下界）。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
   - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **ARCH_MISMATCH（架构/存储介质错配）** (FF storage array exceeds SRAM physical floor by 18.3x (>= 5.0x threshold; replace FF array with SRAM))
 
 ## 3. Benchmark & Upgrade Scenario Verification

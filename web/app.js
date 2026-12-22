@@ -153,21 +153,135 @@
     return Math.max(sramBound, fpInf * aDc);
   }
 
-  function jsResolveVtTier(actuals, tech) {
+  function jsResolveVtGateDelays(actuals, tech) {
     const rawTier = String(actuals.vt_tier || "SVT").trim() || "SVT";
     const vtTiers = tech.vt_tiers || {};
-    const defGate = Number(tech.ss_gate_delay_ps ?? 30);
+    const ssOverTt = Number(tech.corner_tmin_ss_over_tt ?? 1.71);
+    const defSs = Number(tech.ss_gate_delay_ps ?? 30);
+    const defTt = Number(tech.t_fo4_tt_ps ?? (defSs / ssOverTt));
     for (const [k, v] of Object.entries(vtTiers)) {
       if (k.toUpperCase() === rawTier.toUpperCase() && v && typeof v === "object") {
-        return [k, Number(v.gate_delay_ps ?? defGate)];
+        const gSs = Number(v.gate_delay_ps ?? defSs);
+        const gTt = Number(v.gate_delay_tt_ps ?? (gSs / ssOverTt));
+        return [k, gSs, gTt];
       }
     }
-    return [rawTier.toUpperCase(), defGate];
+    return [rawTier.toUpperCase(), defSs, defTt];
   }
 
-  function jsEvaluateTiming(actuals, tech) {
+  function jsResolveVtTier(actuals, tech) {
+    const [k, gSs] = jsResolveVtGateDelays(actuals, tech);
+    return [k, gSs];
+  }
+
+  function jsCalcFirstPrinciplesTiming(moduleId, cfg, area, timingCfg, tech) {
+    const modCfg = cfg || {};
+    const spec = modCfg.spec || {};
+    const actuals = modCfg.actuals || {};
+    const archetype = String(modCfg.archetype || "generic").toLowerCase();
+    let lMinInfo = 12;
+    let basis = "";
+    let physNote = "";
+
+    if (archetype === "scheduler") {
+      const numUsers = Math.max(Math.round(Number(spec.num_users ?? 16)), 2);
+      const numTasks = Math.max(Math.round(Number(spec.num_tasks ?? 64)), 2);
+      const ackCh = Math.max(Math.round(Number(spec.ack_channels ?? 6)), 2);
+      const sameCont = spec.same_cycle_contention !== false;
+      const uLvl = Math.ceil(Math.log2(numUsers));
+      const tLvl = Math.ceil(Math.log2(numTasks));
+      const ackLvl = sameCont ? (Math.ceil(Math.log2(ackCh)) + 3) : 3;
+      lMinInfo = uLvl + tLvl + ackLvl;
+      basis = `⌈log₂(${numUsers})⌉=${uLvl} + ⌈log₂(${numTasks})⌉=${tLvl} + ${sameCont ? `(⌈log₂(${ackCh})⌉+3)=${ackLvl}[同拍竞争]` : "3[流水化]"}`;
+    } else if (archetype === "dma") {
+      const inDepth = Math.max(Math.round(Number(spec.in_buf_depth ?? 32)), 2);
+      const maxCh = Math.max(Math.round(Number(spec.num_inch ?? 4)), Math.round(Number(spec.num_outch ?? 4)), 2);
+      const dLvl = Math.ceil(Math.log2(inDepth));
+      const cLvl = Math.ceil(Math.log2(maxCh)) + 1;
+      lMinInfo = dLvl + cLvl + 5;
+      basis = `⌈log₂(${inDepth})⌉=${dLvl} + (⌈log₂(${maxCh})⌉+1)=${cLvl} + 5(2048b对齐/握手)`;
+    } else if (archetype === "scalar_core") {
+      lMinInfo = (Math.ceil(Math.log2(32)) + 1) + Math.ceil(Math.log2(32)) + 5;
+      basis = "32b前缀加法(6) + 32项RF读(5) + 2发射译码/旁路/DTCM选择(5)";
+      physNote = "4KB ITCM + 8KB DTCM 含 SRAM 宏访问（未打拍直读受 720ps SS / 420ps TT 宏底线约束）";
+    } else if (archetype === "vector_dsa") {
+      const csaLvl = Math.ceil(Math.log(24.0) / Math.log(1.5));
+      lMinInfo = csaLvl + 5 + 5;
+      basis = `FP32尾数CSA树⌈log₁.₅(24)⌉=${csaLvl} + 对齐/LZA(5) + 24b前缀舍入(5)`;
+      physNote = "R2R 数据通路按 18 级计；68KB VRF/MRF SRAM 宏读取另有 720ps SS / 420ps TT 访问底线";
+    } else if (archetype === "matrix_dsa") {
+      const kTile = Math.max(Math.round(Number(spec.min_tile_primitive?.k ?? 128)), 2);
+      const pipeStages = Math.max(Math.round(Number(spec.pipe_stages ?? 2)), 1);
+      const csaLvl = Math.ceil(Math.log(kTile) / Math.log(1.5));
+      const totalOpsLvl = csaLvl + 7;
+      lMinInfo = Math.ceil(totalOpsLvl / pipeStages);
+      basis = `(⌈log₁.₅(K=${kTile})⌉=${csaLvl}+7指数对齐/FP32累加)/${pipeStages}级流水`;
+      physNote = "36MiB Mmem 宏读取已由流水级隔离（720ps SS / 420ps TT）；大阵列跨度线长是关键物理项";
+    } else if (archetype === "memory_subsys") {
+      const numBanks = Math.max(Math.round(Number(spec.num_banks ?? 8)), 2);
+      const bLvl = Math.ceil(Math.log2(numBanks));
+      lMinInfo = bLvl + 4 + 2;
+      basis = `⌈log₂(${numBanks}Bank)⌉=${bLvl} + ECC异或树(4) + 数据/Scale选通(2)`;
+      physNote = "128KB SRAM 宏直接落在读关键路径上（720ps SS / 420ps TT 宏访问底线主导总下界）";
+    } else {
+      const hasMux = spec.mux_ways != null;
+      const hasAdd = spec.adder_bits != null;
+      let baseL = 12;
+      if (hasMux || hasAdd) {
+        const muxL = hasMux ? Math.ceil(Math.log2(Math.max(Math.round(Number(spec.mux_ways)), 2))) : 0;
+        const addL = hasAdd ? (Math.ceil(Math.log2(Math.max(Math.round(Number(spec.adder_bits)), 2))) + 1) : 0;
+        const ctrlL = Math.round(Number(spec.ctrl_levels ?? 2));
+        baseL = muxL + addL + ctrlL;
+        basis = `Mux(${muxL}) + Adder(${addL}) + Ctrl(${ctrlL})`;
+      } else {
+        basis = "通用默认树深(12级)";
+      }
+      const pipeStages = Math.max(Math.round(Number(spec.pipe_stages ?? 1)), 1);
+      lMinInfo = Math.max(1, Math.ceil(baseL / pipeStages));
+      if (pipeStages > 1) basis += ` / ${pipeStages}级流水`;
+    }
+
+    const aArchUm2 = area != null ? Number(area.a_arch_um2) : Number(actuals.dc_area_um2 ?? 1);
+    const sideMm = Math.sqrt(Math.max(aArchUm2, 1.0)) / 1000.0;
+    const tWireSs = sideMm * Number(tech.t_wire_ps_per_mm_ss ?? 28.0);
+    const tWireTt = sideMm * Number(tech.t_wire_ps_per_mm_tt ?? 16.0);
+
+    const gateSs = Number(timingCfg.gate_ss_ps ?? tech.ss_gate_delay_ps ?? 30.0);
+    const gateTt = Number(timingCfg.gate_tt_ps ?? tech.t_fo4_tt_ps ?? 17.5);
+    const tClkqSs = Number(tech.t_clkq_setup_ss_ps ?? 60.0);
+    const tClkqTt = Number(tech.t_clkq_setup_tt_ps ?? 35.0);
+
+    const sramInCrit = Boolean(spec.sram_in_crit_path);
+    const sramFloorSs = sramInCrit ? Number(tech.sram_access_floor_ss_ps ?? 720.0) : 0.0;
+    const sramFloorTt = sramInCrit ? Number(tech.sram_access_floor_tt_ps ?? 420.0) : 0.0;
+
+    const r2rSs = tClkqSs + lMinInfo * gateSs + tWireSs;
+    const r2rTt = tClkqTt + lMinInfo * gateTt + tWireTt;
+    const sramPathSs = sramInCrit ? (sramFloorSs + lMinInfo * 0.5 * gateSs + tWireSs) : 0.0;
+    const sramPathTt = sramInCrit ? (sramFloorTt + lMinInfo * 0.5 * gateTt + tWireTt) : 0.0;
+
+    const tMinPhysSs = Math.max(r2rSs, sramPathSs);
+    const tMinPhysTt = Math.max(r2rTt, sramPathTt);
+    const fMaxPhysGhz = tMinPhysSs > 0 ? +(1000.0 / tMinPhysSs).toFixed(3) : null;
+
+    return {
+      l_min_info: lMinInfo,
+      l_min_info_basis: basis,
+      t_wire_ss_ps: +tWireSs.toFixed(2),
+      t_wire_tt_ps: +tWireTt.toFixed(2),
+      sram_in_crit_path: sramInCrit,
+      sram_floor_ss_ps: +sramFloorSs.toFixed(2),
+      sram_floor_tt_ps: +sramFloorTt.toFixed(2),
+      t_min_phys_ss_ps: +tMinPhysSs.toFixed(2),
+      t_min_phys_tt_ps: +tMinPhysTt.toFixed(2),
+      f_max_phys_ghz: fMaxPhysGhz,
+      phys_timing_note: physNote,
+    };
+  }
+
+  function jsEvaluateTiming(actuals, tech, moduleId = "", cfg = null, area = null) {
     const clk = Number(tech.clk_period_ps ?? 1000);
-    const [vtTier, gate] = jsResolveVtTier(actuals, tech);
+    const [vtTier, gate, gateTt] = jsResolveVtGateDelays(actuals, tech);
     const ssOverTt = Number(tech.corner_tmin_ss_over_tt ?? 1.71);
 
     const useMargin = Boolean(actuals.use_signoff_margin);
@@ -221,6 +335,23 @@
     if (corner === "ss_cold_6t" && wns != null && wns < -300) {
       flags.push("VU_6T_UNCONVERGED (9T convergence adds +35% area)");
     }
+
+    const fpTiming = jsCalcFirstPrinciplesTiming(
+      moduleId,
+      cfg,
+      area,
+      { gate_ss_ps: gate, gate_tt_ps: gateTt },
+      tech
+    );
+    const lMinInfo = fpTiming.l_min_info;
+    const tMinPhysSs = fpTiming.t_min_phys_ss_ps;
+    const depthBloatRatio = levels && lMinInfo ? +(levels / lMinInfo).toFixed(2) : null;
+    const tR2rActual = r2rWns != null ? (clk - r2rWns) : (tminSs ?? tminActual);
+    const etaTimingR2r = tR2rActual != null && tR2rActual > 0 ? +(tMinPhysSs / tR2rActual).toFixed(4) : null;
+    if (io > 0 && tMinPhysSs > ioTEff) {
+      flags.push(`PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=${tMinPhysSs.toFixed(1)} ps > IO T_eff=${ioTEff.toFixed(0)} ps; registering IO boundary mandatory)`);
+    }
+
     return {
       clk_period_ps: clk,
       t_eff_ps: +tEff.toFixed(2),
@@ -245,6 +376,20 @@
       io_t_eff_ps: +ioTEff.toFixed(2),
       io_l_max_safe: +ioLMax.toFixed(2),
       io_wns_ps: ioWns,
+      l_min_info: lMinInfo,
+      l_min_info_basis: fpTiming.l_min_info_basis,
+      t_wire_ss_ps: fpTiming.t_wire_ss_ps,
+      t_wire_tt_ps: fpTiming.t_wire_tt_ps,
+      sram_in_crit_path: fpTiming.sram_in_crit_path,
+      sram_floor_ss_ps: fpTiming.sram_floor_ss_ps,
+      sram_floor_tt_ps: fpTiming.sram_floor_tt_ps,
+      t_min_phys_ss_ps: tMinPhysSs,
+      t_min_phys_tt_ps: fpTiming.t_min_phys_tt_ps,
+      f_max_phys_ghz: fpTiming.f_max_phys_ghz,
+      depth_bloat_ratio: depthBloatRatio,
+      t_r2r_actual_ps: tR2rActual != null ? +tR2rActual.toFixed(2) : null,
+      eta_timing_r2r: etaTimingR2r,
+      phys_timing_note: fpTiming.phys_timing_note,
     };
   }
 
@@ -431,6 +576,22 @@
         "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
       )
     );
+    if (timing.l_min_info != null && timing.t_min_phys_ss_ps != null) {
+      const bloatTxt = timing.depth_bloat_ratio ? ` · 级数膨胀 ${timing.depth_bloat_ratio.toFixed(2)}×` : "";
+      const etaTTxt = timing.eta_timing_r2r ? ` · η_timing,R2R=${(timing.eta_timing_r2r * 100).toFixed(1)}%` : "";
+      const sramTxt = timing.sram_in_crit_path ? `, SRAM宏底线=${timing.sram_floor_ss_ps.toFixed(0)}ps` : "";
+      const noteSuffix = timing.phys_timing_note ? ` ${timing.phys_timing_note}。` : "";
+      calcs.push(
+        jsCalcStep(
+          "timing",
+          "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          `L_min_info=${timing.l_min_info}级 (${timing.l_min_info_basis}), t_wire=${timing.t_wire_ss_ps.toFixed(1)}ps SS/${timing.t_wire_tt_ps.toFixed(1)}ps TT${sramTxt}`,
+          `T_min,phys=${timing.t_min_phys_ss_ps.toFixed(1)}ps SS / ${timing.t_min_phys_tt_ps.toFixed(1)}ps TT (f_max,phys=${timing.f_max_phys_ghz.toFixed(2)} GHz${bloatTxt}${etaTTxt})`,
+          `从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。${noteSuffix}由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。`
+        )
+      );
+    }
     calcs.push(
       jsCalcStep(
         "guardrail",
@@ -449,7 +610,6 @@
     const actuals = cfg.actuals || {};
     const guard = cfg.guardrails || {};
     const aDc = Number(actuals.dc_area_um2);
-    const timing = jsEvaluateTiming(actuals, tech);
     let aPhys = 0;
     let aArch = 0;
     let aSramLef = 0;
@@ -458,7 +618,7 @@
     let throughput = { summary: "Generic module.", ceilings: {}, active_bottleneck: null, metrics: {} };
     const cheatReasons = [];
     const archReasons = [];
-    const warnings = [...timing.bottleneck_flags];
+    const warnings = [];
     const calcs = [];
 
     if (archetype === "scheduler") {
@@ -695,6 +855,8 @@
       eta_total: +etaTotal.toFixed(4),
       breakdown,
     };
+    const timing = jsEvaluateTiming(actuals, tech, moduleId, cfg, areaObj);
+    warnings.push(...timing.bottleneck_flags);
     const guardrail = jsClassifyGuardrail(etaArch, etaRtl, cheatReasons, archReasons, warnings);
     jsAppendTimingAndGuardrailCalcs(calcs, areaObj, timing, guardrail);
     return {
@@ -1264,6 +1426,20 @@
       const timingHtml = t.r2r_wns_ps != null || t.io_wns_ps != null
         ? `<span class="vt-pill">${escHtml(t.vt_tier || "SVT")}</span> <span class="mono">R2R ${r2rTxt}</span><div style="font-size:11px;color:var(--text-muted)">IO ${ioTxt} · ${lvlStr}</div>`
         : `<span class="vt-pill">${escHtml(t.vt_tier || "SVT")}</span> <span class="mono">— / ${lvlStr}</span>`;
+      const bloatStr = t.depth_bloat_ratio != null ? `${t.depth_bloat_ratio.toFixed(2)}×` : "—";
+      const lvlCompare = t.l_min_info != null
+        ? (t.logic_levels != null ? `${t.logic_levels}L / ${t.l_min_info}L (${bloatStr})` : `— / ${t.l_min_info}L`)
+        : "—";
+      const physTt = escHtml(
+        `<div class="tt-title">第一性原理 R2R 时序下界 (${escHtml(t.vt_tier || "SVT")})</div>` +
+        `<div>T_min,phys: <b>${t.t_min_phys_ss_ps != null ? t.t_min_phys_ss_ps.toFixed(1) : "—"} ps</b> (SS) / ${t.t_min_phys_tt_ps != null ? t.t_min_phys_tt_ps.toFixed(1) : "—"} ps (TT)</div>` +
+        `<div>f_max,phys: ${t.f_max_phys_ghz != null ? `${t.f_max_phys_ghz.toFixed(2)} GHz` : "—"} · t_wire: ${t.t_wire_ss_ps != null ? `${t.t_wire_ss_ps.toFixed(1)} ps` : "—"} SS</div>` +
+        `<div>L_min,info: ${t.l_min_info ?? "—"} 级 (${escHtml(t.l_min_info_basis || "")})</div>` +
+        `<div>η_timing,R2R: ${t.eta_timing_r2r != null ? fmtPct(t.eta_timing_r2r) : "—"}</div>`
+      );
+      const physCellHtml = t.t_min_phys_ss_ps != null
+        ? `<span class="mono"><strong>${t.t_min_phys_ss_ps.toFixed(0)}ps</strong> <span style="color:var(--text-muted)">(${t.t_min_phys_tt_ps.toFixed(0)} TT)</span></span><div style="font-size:11px;color:${t.depth_bloat_ratio >= 2.5 ? "var(--opt-fg)" : "var(--text-muted)"}">${lvlCompare}</div>`
+        : "—";
       const refTag = m.is_reference ? ` <span class="badge badge-INFO">ref</span>` : "";
       const statusTt = escHtml(`<div class="tt-title">${m.guardrail.status} · ${statusLabelZh(m.guardrail.status)}</div><div>${m.guardrail.reasons?.[0] || ""}</div>`);
       rowsHtml.push(`
@@ -1279,6 +1455,7 @@
           <td class="num"><strong>${fmtPct(m.area.eta_rtl)}</strong></td>
           <td class="num">${fmtPct(m.area.eta_total)}</td>
           <td class="num">${timingHtml}</td>
+          <td class="num" data-tt="${physTt}">${physCellHtml}</td>
           <td data-tt="${statusTt}">${statusBadge(m.guardrail.status)}</td>
           <td class="num"><button type="button" class="btn btn-ghost btn-xs" data-calc-jump="${escHtml(m.module_id)}">算式</button></td>
         </tr>
@@ -1297,6 +1474,7 @@
             <td class="num">${fmtPct(bd.eta_logic_arch)}</td>
             <td class="num"><strong>${fmtPct(bd.eta_logic_rtl)}</strong></td>
             <td class="num"><strong>${fmtPct(bd.eta_logic_total)}</strong></td>
+            <td class="num">—</td>
             <td class="num">—</td>
             <td>${statusBadge("OPTIMIZE_HIGH")}</td>
             <td class="num"><button type="button" class="btn btn-ghost btn-xs" data-calc-jump="${escHtml(m.module_id)}">算式</button></td>
@@ -1518,6 +1696,39 @@
     const flagHtml = t.bottleneck_flags?.length
       ? t.bottleneck_flags.map((f) => `<span class="flag-chip">${escHtml(f)}</span>`).join("")
       : `<span class="flag-chip ok">No Active Timing Violation Flags</span>`;
+    const ioExceedsPhys = t.io_delay_ps > 0 && t.t_min_phys_ss_ps != null && t.t_min_phys_ss_ps > t.io_t_eff_ps;
+    let proofBannerHtml = "";
+    if (ioExceedsPhys) {
+      proofBannerHtml = `<div class="timing-proof-banner is-danger">物理证明：${escHtml(m.module_id)} 物理时序下界 ${t.t_min_phys_ss_ps.toFixed(1)} ps &gt; IO 剩余窗口 ${t.io_t_eff_ps.toFixed(0)} ps → 不切边界寄存器打拍必违例！</div>`;
+    } else if (t.depth_bloat_ratio != null && t.depth_bloat_ratio >= 2.5 && t.l_min_info != null) {
+      proofBannerHtml = `<div class="timing-proof-banner">级数膨胀诊断：实测 ${t.logic_levels} 级 vs 信息论树形下界 ${t.l_min_info} 级（${t.depth_bloat_ratio.toFixed(2)}× 膨胀）${t.sram_in_crit_path ? " · SRAM 宏读底线主导" : " · 树化/拆平组合逻辑直接收益大"}</div>`;
+    }
+    const fpBoxHtml = t.t_min_phys_ss_ps != null ? `
+      <div class="timing-phys-box">
+        <div class="timing-pane-title">
+          <span>第一性原理理论时序下界 (T_min,phys &amp; L_min,info)</span>
+          <span class="vt-pill">f_max,phys ${t.f_max_phys_ghz != null ? `${t.f_max_phys_ghz.toFixed(2)} GHz` : "—"}</span>
+        </div>
+        <div class="timing-pane-row">
+          <span>理论下界 T_min,phys (SS / TT)</span>
+          <strong class="mono">${t.t_min_phys_ss_ps.toFixed(1)} ps SS · ${t.t_min_phys_tt_ps.toFixed(1)} ps TT</strong>
+        </div>
+        <div class="timing-pane-row">
+          <span>信息论最少级数 L_min,info vs 实测 L_DC</span>
+          <strong class="mono">${t.l_min_info} L vs ${t.logic_levels == null ? "—" : `${t.logic_levels} L`} ${t.depth_bloat_ratio != null ? `(${t.depth_bloat_ratio.toFixed(2)}× 膨胀)` : ""}</strong>
+        </div>
+        <div class="timing-pane-row">
+          <span>R2R 时序效率 η_timing,R2R (T_min / T_R2R)</span>
+          <strong class="mono" style="color:var(--accent)">${t.eta_timing_r2r != null ? `${fmtPct(t.eta_timing_r2r)} (${t.t_r2r_actual_ps.toFixed(0)} ps 实测)` : "—"}</strong>
+        </div>
+        <div class="timing-pane-row">
+          <span>线长跨度 t_wire (√A_arch)${t.sram_in_crit_path ? " · SRAM 宏底线" : ""}</span>
+          <span class="mono">${t.t_wire_ss_ps.toFixed(1)} ps SS / ${t.t_wire_tt_ps.toFixed(1)} ps TT${t.sram_in_crit_path ? ` · SRAM ${t.sram_floor_ss_ps.toFixed(0)}ps SS` : ""}</span>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:4px">级数分解：${escHtml(t.l_min_info_basis || "")}${t.phys_timing_note ? ` · ${escHtml(t.phys_timing_note)}` : ""}</div>
+        ${proofBannerHtml}
+      </div>
+    ` : "";
     $("#deepdive-timing-card").innerHTML = `
       <div class="card-header">
         <div>
@@ -1557,6 +1768,8 @@
           <div class="timing-pane-row"><span>边界 / 全局 WNS</span><strong class="mono" style="color:${t.io_wns_ps != null && t.io_wns_ps < -300 ? "var(--cheat-fg)" : "var(--text)"}">${t.io_wns_ps == null ? "—" : `${t.io_wns_ps.toFixed(1)} ps`}</strong></div>
         </div>
       </div>
+      ${fpBoxHtml}
+      <div class="timing-disclaimer">时序受单条长尾路径与跨模块线长支配，<code>T_min,phys</code> 用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。</div>
       <div style="margin-top:10px">${flagHtml}</div>
     `;
     $$("#dd-vt-toggle .seg-btn", $("#deepdive-timing-card")).forEach((btn) => {
@@ -2236,6 +2449,8 @@
     const maxL = 55;
     const safeL = m.timing.l_max_safe;
     const actL = m.timing.logic_levels;
+    const minL = m.timing.l_min_info ?? 16;
+    const bloatR = m.timing.depth_bloat_ratio ?? +(actL / minL).toFixed(2);
     const gx = (l) => 28 + (Math.min(maxL, Math.max(0, l)) / maxL) * 470;
     let svg2 = `<svg viewBox="0 0 ${W2} ${H2}" xmlns="http://www.w3.org/2000/svg">`;
     svg2 += `<text x="20" y="22" font-size="12.5" font-weight="700" fill="var(--text)">逻辑深度与 R2R vs 全局 WNS 仪 (${m.timing.vt_tier} · ${m.timing.t_eff_ps.toFixed(0)}ps → ${safeL.toFixed(1)}L)</text>`;
@@ -2245,10 +2460,15 @@
     svg2 += `<text x="${((28 + gx(safeL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--pass-fg)">安全区 ≤ ${safeL.toFixed(1)}L (${m.timing.t_eff_ps.toFixed(0)}ps)</text>`;
     svg2 += `<text x="${((gx(safeL) + gx(maxL)) / 2).toFixed(1)}" y="82" text-anchor="middle" font-size="11" font-weight="700" fill="var(--cheat-fg)">时序违例区 (>${safeL.toFixed(0)}L)</text>`;
 
+    const minX = gx(minL);
+    svg2 += `<line x1="${minX.toFixed(1)}" y1="46" x2="${minX.toFixed(1)}" y2="114" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="4,2"/>`;
+    svg2 += `<circle cx="${minX.toFixed(1)}" cy="78" r="5" fill="#38bdf8" stroke="var(--surface)" stroke-width="1.5"/>`;
+    svg2 += `<text x="${minX.toFixed(1)}" y="41" text-anchor="middle" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">L_min,info ${minL}L (${m.timing.t_min_phys_ss_ps != null ? `${m.timing.t_min_phys_ss_ps.toFixed(0)}ps` : "—"})</text>`;
+
     const ax = gx(actL);
     svg2 += `<line x1="${ax.toFixed(1)}" y1="48" x2="${ax.toFixed(1)}" y2="118" stroke="#f43f5e" stroke-width="3"/>`;
     svg2 += `<circle cx="${ax.toFixed(1)}" cy="78" r="6" fill="#f43f5e" stroke="var(--surface)" stroke-width="2"/>`;
-    svg2 += `<text x="${(ax - 8).toFixed(1)}" y="134" text-anchor="end" font-size="11.5" font-family="ui-monospace,monospace" font-weight="700" fill="#f43f5e">85p 实测: ${actL}L · R2R ${m.timing.r2r_wns_ps ?? -100}ps vs 全局 ${m.timing.io_wns_ps ?? -310}ps</text>`;
+    svg2 += `<text x="${(ax - 8).toFixed(1)}" y="134" text-anchor="end" font-size="11.5" font-family="ui-monospace,monospace" font-weight="700" fill="#f43f5e">85p 实测: ${actL}L vs ${minL}L (${bloatR.toFixed(2)}× 膨胀) · R2R ${m.timing.r2r_wns_ps ?? -100}ps</text>`;
 
     svg2 += `<line x1="${gx(safeL).toFixed(1)}" y1="48" x2="${gx(safeL).toFixed(1)}" y2="108" stroke="#10b981" stroke-width="2" stroke-dasharray="4,3"/>`;
 
@@ -2325,21 +2545,26 @@
     svg += `<text x="${bx + ioW + suW / 2 + 2}" y="65" text-anchor="middle" font-size="10" font-weight="700" fill="#080d1a">SU ${suPs}</text>`;
     svg += `<text x="${bx + ioW + suW + effW / 2}" y="65" text-anchor="middle" font-size="11.5" font-weight="700" fill="#080d1a">T_eff = ${tEff} ps (${lMax.toFixed(1)}L)</text>`;
 
-    // Actual path 36 levels (~1092ps) vs T_eff
-    svg += `<text x="${bx}" y="114" font-size="11.5" font-weight="600" fill="var(--text-secondary)">实测 36 级关键路径耗时 vs 可用 T_eff</text>`;
+    // Actual path 36 levels (~1092ps) vs T_eff & T_min_phys
+    const tMinPhys = _m.timing.t_min_phys_ss_ps ?? 546.1;
+    const lMinInfo = _m.timing.l_min_info ?? 16;
+    svg += `<text x="${bx}" y="114" font-size="11.5" font-weight="600" fill="var(--text-secondary)">实测 36 级关键路径 vs 物理下界 T_min,phys (${tMinPhys.toFixed(0)}ps @ ${lMinInfo}L) vs 可用 T_eff</text>`;
     const reqPs = tEff + Math.abs(wns);
     const reqBarW = Math.min(bw, (reqPs / 1200) * bw);
     const effBarW = (tEff / 1200) * bw;
+    const physBarW = (tMinPhys / 1200) * bw;
     svg += `<rect x="${bx}" y="126" width="${bw}" height="24" rx="5" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
     svg += `<rect x="${bx}" y="126" width="${reqBarW.toFixed(1)}" height="24" rx="5" fill="${wns < -300 ? "#f43f5e" : "#f59e0b"}" opacity="0.85"/>`;
+    svg += `<line x1="${(bx + physBarW).toFixed(1)}" y1="118" x2="${(bx + physBarW).toFixed(1)}" y2="158" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="4,2"/>`;
+    svg += `<text x="${(bx + physBarW + 5).toFixed(1)}" y="170" font-size="10.5" font-family="ui-monospace,monospace" font-weight="700" fill="#38bdf8">T_min,phys ${tMinPhys.toFixed(0)}ps (${tMinPhys > tEff ? "> T_eff 必违例!" : "< T_eff 可行"})</text>`;
     svg += `<line x1="${(bx + effBarW).toFixed(1)}" y1="118" x2="${(bx + effBarW).toFixed(1)}" y2="158" stroke="#10b981" stroke-width="2.5"/>`;
     svg += `<text x="${(bx + effBarW + 6).toFixed(1)}" y="142" font-size="11" font-family="ui-monospace,monospace" font-weight="700" fill="#fff">WNS = ${wns.toFixed(1)} ps</text>`;
 
     // Cliff callout
-    svg += `<rect x="${bx}" y="176" width="${bw}" height="74" rx="10" fill="${mode === "tight" ? "var(--cheat-bg)" : "var(--pass-bg)"}" stroke="${mode === "tight" ? "var(--cheat-bd)" : "var(--pass-bd)"}"/>`;
-    svg += `<text x="${bx + 14}" y="200" font-size="12" font-weight="700" fill="${mode === "tight" ? "var(--cheat-fg)" : "var(--pass-fg)"}">${mode === "tight" ? "IO 边界悬崖：T_eff 被压缩至 400ps (仅容 13.3 级)" : "宽松 IO 边界：T_eff 保持 750ps (可容 25 级)"}</text>`;
-    svg += `<text x="${bx + 14}" y="222" font-size="11.5" fill="var(--text-secondary)">单核 53.8k µm² (3 核 161.4k)，面积非主瓶颈；建议对边界接口做 Register Slicing。</text>`;
-    svg += `<text x="${bx + 14}" y="240" font-size="11" font-family="ui-monospace,monospace" fill="var(--text-muted)">LVTR SRAM 组合参考 WNS: -93.2 ps · 36 级组合路径在 400ps 下直接失守</text>`;
+    svg += `<rect x="${bx}" y="180" width="${bw}" height="74" rx="10" fill="${mode === "tight" ? "var(--cheat-bg)" : "var(--pass-bg)"}" stroke="${mode === "tight" ? "var(--cheat-bd)" : "var(--pass-bd)"}"/>`;
+    svg += `<text x="${bx + 14}" y="204" font-size="12" font-weight="700" fill="${mode === "tight" ? "var(--cheat-fg)" : "var(--pass-fg)"}">${mode === "tight" ? `物理下界 ${tMinPhys.toFixed(0)}ps > IO 剩余窗口 400ps → 不切边界必违例！` : "宽松 IO 边界：T_eff 保持 750ps (高于物理下界 ~546ps，可容 25 级)"}</text>`;
+    svg += `<text x="${bx + 14}" y="226" font-size="11.5" fill="var(--text-secondary)">单核 53.8k µm² (3 核 161.4k)，面积非主瓶颈；建议对边界接口做 Register Slicing。</text>`;
+    svg += `<text x="${bx + 14}" y="244" font-size="11" font-family="ui-monospace,monospace" fill="var(--text-muted)">LVTR SRAM 组合参考 WNS: -93.2 ps · 36 级 vs L_min,info 16 级 (2.25× 膨胀)</text>`;
     svg += `</svg>`;
     $("#rv-budget-svg", panel).innerHTML = svg;
 
@@ -2728,7 +2953,7 @@
 
       <div style="font-size:13px">
         <strong>护栏核查清单 (Invariant Checklist)：</strong>
-        <div class="hint-text" style="margin-top:4px">时序包络：<code>${escHtml(candidate.timing.vt_tier)}</code> (${candidate.timing.effective_gate_delay_ps}ps/L) · T_eff = <strong class="mono">${candidate.timing.t_eff_ps.toFixed(0)} ps</strong> · L_max = <strong class="mono">${candidate.timing.l_max_safe.toFixed(1)} L</strong></div>
+        <div class="hint-text" style="margin-top:4px">时序包络：<code>${escHtml(candidate.timing.vt_tier)}</code> (${candidate.timing.effective_gate_delay_ps}ps/L) · T_eff = <strong class="mono">${candidate.timing.t_eff_ps.toFixed(0)} ps</strong> · L_max = <strong class="mono">${candidate.timing.l_max_safe.toFixed(1)} L</strong>${candidate.timing.t_min_phys_ss_ps != null ? ` · T_min,phys = <strong class="mono">${candidate.timing.t_min_phys_ss_ps.toFixed(1)} ps SS</strong> (${candidate.timing.l_min_info}L${candidate.timing.depth_bloat_ratio ? `, ${candidate.timing.depth_bloat_ratio.toFixed(2)}×膨胀` : ""})` : ""}</div>
         <ul class="flag-list">
           ${candidate.guardrail.reasons.map((r) => `<li style="color:${st === "CHEAT_ALERT" ? "var(--cheat-fg)" : "var(--text)"}">${escHtml(r)}</li>`).join("")}
           ${(candidate.guardrail.warnings || []).map((w) => `<li style="color:var(--opt-fg)">⚠ ${escHtml(w)}</li>`).join("")}
@@ -2976,6 +3201,13 @@
         ["r2r_signoff_margin_ps", "ps", "可选 R2R 寄存器间 Signoff 余量对照值（默认不扣，纯 1000ps；开启则按 700ps 算）"],
         ["signoff_io_ps", "ps", "严格边界 IO Delay 参考预算"],
         ["ss_gate_delay_ps", "ps/level", "SS_cold 工艺角单级逻辑门平均延迟 (用于估算 L_max)"],
+        ["t_clkq_setup_ss_ps", "ps", "SS_cold 下触发器 clk-to-q + setup 固定时序开销"],
+        ["t_clkq_setup_tt_ps", "ps", "TT 下触发器 clk-to-q + setup 固定时序开销"],
+        ["t_fo4_tt_ps", "ps/level", "TT 下标准 FO4 单级门延迟 (17.5 × 1.71 ≈ 30 ps SS)"],
+        ["t_wire_ps_per_mm_ss", "ps/mm", "SS_cold 下块内单位跨度互连 RC 延迟 (按 √A_arch 估算)"],
+        ["t_wire_ps_per_mm_tt", "ps/mm", "TT 下块内单位跨度互连 RC 延迟"],
+        ["sram_access_floor_ss_ps", "ps", "SS_cold 下单拍未隔离 SRAM 宏读访问物理下界"],
+        ["sram_access_floor_tt_ps", "ps", "TT 下单拍未隔离 SRAM 宏读访问物理下界"],
         ["corner_tmin_ss_over_tt", "×", "28 模块 9T 实测 TT → SS_cold 关键路径延迟缩放倍数"],
         ["corner_area_ss_over_tt", "×", "28 模块 9T 实测 TT → SS_cold 综合面积缩放倍数"],
       ],
@@ -3050,7 +3282,8 @@
               <thead>
                 <tr>
                   <th style="width:140px">VT Tier</th>
-                  <th class="num" style="width:150px">Gate Delay (ps/L)</th>
+                  <th class="num" style="width:150px">Gate Delay SS (ps/L)</th>
+                  <th class="num" style="width:150px">Gate Delay TT (ps/L)</th>
                   <th class="num" style="width:130px">Area Scale</th>
                   <th>Engineering Note</th>
                 </tr>
@@ -3062,6 +3295,7 @@
                     <tr>
                       <td><span class="vt-pill">${escHtml(k)}</span></td>
                       <td class="num"><strong>${escHtml(String(v.gate_delay_ps))} ps</strong></td>
+                      <td class="num">${v.gate_delay_tt_ps != null ? `${escHtml(String(v.gate_delay_tt_ps))} ps` : "—"}</td>
                       <td class="num">${escHtml(String(v.area_scale))}×</td>
                       <td style="white-space:normal;color:var(--text-secondary)">${escHtml(v.note || "")}</td>
                     </tr>

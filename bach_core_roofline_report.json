@@ -24,19 +24,29 @@
     "r2r_signoff_margin_ps": 300.0,
     "signoff_io_ps": 600.0,
     "ss_gate_delay_ps": 30.0,
+    "t_clkq_setup_tt_ps": 35.0,
+    "t_clkq_setup_ss_ps": 60.0,
+    "t_fo4_tt_ps": 17.5,
+    "t_wire_ps_per_mm_ss": 28.0,
+    "t_wire_ps_per_mm_tt": 16.0,
+    "sram_access_floor_tt_ps": 420.0,
+    "sram_access_floor_ss_ps": 720.0,
     "vt_tiers": {
       "SVT": {
         "gate_delay_ps": 30.0,
+        "gate_delay_tt_ps": 17.5,
         "area_scale": 1.0,
         "note": "标准阈值单元（当前 85p 主力，流程禁用 ULVT）"
       },
       "LVT": {
         "gate_delay_ps": 24.0,
+        "gate_delay_tt_ps": 14.0,
         "area_scale": 1.06,
         "note": "低阈值单元（如 VU 9T DC 混用 ~5% LVT；RVCore 换 LVTR TCM 捞回 +268 ps）"
       },
       "ULVT": {
         "gate_delay_ps": 20.0,
+        "gate_delay_tt_ps": 11.7,
         "area_scale": 1.12,
         "note": "超低阈值单元（12-10 周会禁用 ULVT，仅作理论参考）"
       }
@@ -116,7 +126,21 @@
         "io_su_delay_ps": 300.0,
         "io_t_eff_ps": 700.0,
         "io_l_max_safe": 23.33,
-        "io_wns_ps": -310.0
+        "io_wns_ps": -310.0,
+        "l_min_info": 16,
+        "l_min_info_basis": "⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]",
+        "t_wire_ss_ps": 6.73,
+        "t_wire_tt_ps": 3.85,
+        "sram_in_crit_path": false,
+        "sram_floor_ss_ps": 0.0,
+        "sram_floor_tt_ps": 0.0,
+        "t_min_phys_ss_ps": 546.73,
+        "t_min_phys_tt_ps": 318.85,
+        "f_max_phys_ghz": 1.829,
+        "depth_bloat_ratio": 3.06,
+        "t_r2r_actual_ps": 1100.0,
+        "eta_timing_r2r": 0.497,
+        "phys_timing_note": ""
       },
       "guardrail": {
         "status": "OPTIMIZE_HIGH",
@@ -188,6 +212,14 @@
           "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
           "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps",
           "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "timing",
+          "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          "inputs": "L_min_info=16级 (⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]), t_wire=6.7ps SS/3.9ps TT",
+          "result": "T_min,phys=546.7ps SS / 318.9ps TT (f_max,phys=1.83 GHz · 级数膨胀 3.06× · η_timing,R2R=49.7%)",
+          "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
         },
         {
           "group": "guardrail",
@@ -308,7 +340,21 @@
         "io_su_delay_ps": 300.0,
         "io_t_eff_ps": 700.0,
         "io_l_max_safe": 23.33,
-        "io_wns_ps": -500.0
+        "io_wns_ps": -500.0,
+        "l_min_info": 13,
+        "l_min_info_basis": "⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)",
+        "t_wire_ss_ps": 23.84,
+        "t_wire_tt_ps": 13.62,
+        "sram_in_crit_path": false,
+        "sram_floor_ss_ps": 0.0,
+        "sram_floor_tt_ps": 0.0,
+        "t_min_phys_ss_ps": 473.84,
+        "t_min_phys_tt_ps": 276.12,
+        "f_max_phys_ghz": 2.11,
+        "depth_bloat_ratio": 1.85,
+        "t_r2r_actual_ps": 1000.0,
+        "eta_timing_r2r": 0.4738,
+        "phys_timing_note": ""
       },
       "guardrail": {
         "status": "ARCH_MISMATCH",
@@ -364,6 +410,14 @@
           "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
           "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
           "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "timing",
+          "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          "inputs": "L_min_info=13级 (⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)), t_wire=23.8ps SS/13.6ps TT",
+          "result": "T_min,phys=473.8ps SS / 276.1ps TT (f_max,phys=2.11 GHz · 级数膨胀 1.85× · η_timing,R2R=47.4%)",
+          "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
         },
         {
           "group": "guardrail",
@@ -431,7 +485,8 @@
           "SEVERE_WNS (-692.4 ps < -300 ps gate)",
           "R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps)",
           "DEEP_LOGIC_LEVELS (36 > safe 13.3)",
-          "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)"
+          "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)",
+          "PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=546.1 ps > IO T_eff=400 ps; registering IO boundary mandatory)"
         ],
         "vt_tier": "SVT",
         "effective_gate_delay_ps": 30.0,
@@ -446,7 +501,21 @@
         "io_su_delay_ps": 100.0,
         "io_t_eff_ps": 400.0,
         "io_l_max_safe": 13.33,
-        "io_wns_ps": -692.4
+        "io_wns_ps": -692.4,
+        "l_min_info": 16,
+        "l_min_info_basis": "32b前缀加法(6) + 32项RF读(5) + 2发射译码/旁路/DTCM选择(5)",
+        "t_wire_ss_ps": 6.13,
+        "t_wire_tt_ps": 3.5,
+        "sram_in_crit_path": false,
+        "sram_floor_ss_ps": 0.0,
+        "sram_floor_tt_ps": 0.0,
+        "t_min_phys_ss_ps": 546.13,
+        "t_min_phys_tt_ps": 318.5,
+        "f_max_phys_ghz": 1.831,
+        "depth_bloat_ratio": 2.25,
+        "t_r2r_actual_ps": 1065.0,
+        "eta_timing_r2r": 0.5128,
+        "phys_timing_note": "4KB ITCM + 8KB DTCM 含 SRAM 宏访问（未打拍直读受 720ps SS / 420ps TT 宏底线约束）"
       },
       "guardrail": {
         "status": "PASS",
@@ -458,7 +527,8 @@
           "SEVERE_WNS (-692.4 ps < -300 ps gate)",
           "R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps)",
           "DEEP_LOGIC_LEVELS (36 > safe 13.3)",
-          "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)"
+          "IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps)",
+          "PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=546.1 ps > IO T_eff=400 ps; registering IO boundary mandatory)"
         ]
       },
       "power_mw": null,
@@ -503,6 +573,14 @@
           "inputs": "IO=500ps, SU=100ps, t_gate=30ps",
           "result": "T_eff,IO=400ps (L_max,IO=13.3级), IO/全局 WNS=-692.4 ps",
           "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "timing",
+          "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          "inputs": "L_min_info=16级 (32b前缀加法(6) + 32项RF读(5) + 2发射译码/旁路/DTCM选择(5)), t_wire=6.1ps SS/3.5ps TT",
+          "result": "T_min,phys=546.1ps SS / 318.5ps TT (f_max,phys=1.83 GHz · 级数膨胀 2.25× · η_timing,R2R=51.3%)",
+          "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 4KB ITCM + 8KB DTCM 含 SRAM 宏访问（未打拍直读受 720ps SS / 420ps TT 宏底线约束）。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
         },
         {
           "group": "guardrail",
@@ -579,7 +657,21 @@
         "io_su_delay_ps": 300.0,
         "io_t_eff_ps": 700.0,
         "io_l_max_safe": 23.33,
-        "io_wns_ps": null
+        "io_wns_ps": null,
+        "l_min_info": 18,
+        "l_min_info_basis": "FP32尾数CSA树⌈log₁.₅(24)⌉=8 + 对齐/LZA(5) + 24b前缀舍入(5)",
+        "t_wire_ss_ps": 22.72,
+        "t_wire_tt_ps": 12.98,
+        "sram_in_crit_path": false,
+        "sram_floor_ss_ps": 0.0,
+        "sram_floor_tt_ps": 0.0,
+        "t_min_phys_ss_ps": 622.72,
+        "t_min_phys_tt_ps": 362.98,
+        "f_max_phys_ghz": 1.606,
+        "depth_bloat_ratio": 1.67,
+        "t_r2r_actual_ps": 1392.0,
+        "eta_timing_r2r": 0.4474,
+        "phys_timing_note": "R2R 数据通路按 18 级计；68KB VRF/MRF SRAM 宏读取另有 720ps SS / 420ps TT 访问底线"
       },
       "guardrail": {
         "status": "PASS",
@@ -634,6 +726,14 @@
           "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
           "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—",
           "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "timing",
+          "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          "inputs": "L_min_info=18级 (FP32尾数CSA树⌈log₁.₅(24)⌉=8 + 对齐/LZA(5) + 24b前缀舍入(5)), t_wire=22.7ps SS/13.0ps TT",
+          "result": "T_min,phys=622.7ps SS / 363.0ps TT (f_max,phys=1.61 GHz · 级数膨胀 1.67× · η_timing,R2R=44.7%)",
+          "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 R2R 数据通路按 18 级计；68KB VRF/MRF SRAM 宏读取另有 720ps SS / 420ps TT 访问底线。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
         },
         {
           "group": "guardrail",
@@ -736,7 +836,21 @@
         "io_su_delay_ps": 300.0,
         "io_t_eff_ps": 700.0,
         "io_l_max_safe": 23.33,
-        "io_wns_ps": null
+        "io_wns_ps": null,
+        "l_min_info": 10,
+        "l_min_info_basis": "(⌈log₁.₅(K=128)⌉=12+7指数对齐/FP32累加)/2级流水",
+        "t_wire_ss_ps": 182.72,
+        "t_wire_tt_ps": 104.41,
+        "sram_in_crit_path": false,
+        "sram_floor_ss_ps": 0.0,
+        "sram_floor_tt_ps": 0.0,
+        "t_min_phys_ss_ps": 542.72,
+        "t_min_phys_tt_ps": 314.41,
+        "f_max_phys_ghz": 1.843,
+        "depth_bloat_ratio": null,
+        "t_r2r_actual_ps": null,
+        "eta_timing_r2r": null,
+        "phys_timing_note": "36MiB Mmem 宏读取已由流水级隔离（720ps SS / 420ps TT）；大阵列跨度线长是关键物理项"
       },
       "guardrail": {
         "status": "PASS",
@@ -790,6 +904,14 @@
           "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
           "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—",
           "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "timing",
+          "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          "inputs": "L_min_info=10级 ((⌈log₁.₅(K=128)⌉=12+7指数对齐/FP32累加)/2级流水), t_wire=182.7ps SS/104.4ps TT",
+          "result": "T_min,phys=542.7ps SS / 314.4ps TT (f_max,phys=1.84 GHz)",
+          "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 36MiB Mmem 宏读取已由流水级隔离（720ps SS / 420ps TT）；大阵列跨度线长是关键物理项。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
         },
         {
           "group": "guardrail",
@@ -861,7 +983,21 @@
         "io_su_delay_ps": 300.0,
         "io_t_eff_ps": 700.0,
         "io_l_max_safe": 23.33,
-        "io_wns_ps": null
+        "io_wns_ps": null,
+        "l_min_info": 9,
+        "l_min_info_basis": "⌈log₂(8Bank)⌉=3 + ECC异或树(4) + 数据/Scale选通(2)",
+        "t_wire_ss_ps": 42.59,
+        "t_wire_tt_ps": 24.34,
+        "sram_in_crit_path": true,
+        "sram_floor_ss_ps": 720.0,
+        "sram_floor_tt_ps": 420.0,
+        "t_min_phys_ss_ps": 897.59,
+        "t_min_phys_tt_ps": 523.09,
+        "f_max_phys_ghz": 1.114,
+        "depth_bloat_ratio": 2.67,
+        "t_r2r_actual_ps": 1032.8,
+        "eta_timing_r2r": 0.8691,
+        "phys_timing_note": "128KB SRAM 宏直接落在读关键路径上（720ps SS / 420ps TT 宏访问底线主导总下界）"
       },
       "guardrail": {
         "status": "ARCH_MISMATCH",
@@ -907,6 +1043,14 @@
           "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
           "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—",
           "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+        },
+        {
+          "group": "timing",
+          "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+          "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+          "inputs": "L_min_info=9级 (⌈log₂(8Bank)⌉=3 + ECC异或树(4) + 数据/Scale选通(2)), t_wire=42.6ps SS/24.3ps TT, SRAM宏底线=720ps",
+          "result": "T_min,phys=897.6ps SS / 523.1ps TT (f_max,phys=1.11 GHz · 级数膨胀 2.67× · η_timing,R2R=86.9%)",
+          "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 128KB SRAM 宏直接落在读关键路径上（720ps SS / 420ps TT 宏访问底线主导总下界）。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
         },
         {
           "group": "guardrail",
@@ -1034,7 +1178,21 @@
           "io_su_delay_ps": 300.0,
           "io_t_eff_ps": 700.0,
           "io_l_max_safe": 23.33,
-          "io_wns_ps": -500.0
+          "io_wns_ps": -500.0,
+          "l_min_info": 13,
+          "l_min_info_basis": "⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)",
+          "t_wire_ss_ps": 23.84,
+          "t_wire_tt_ps": 13.62,
+          "sram_in_crit_path": false,
+          "sram_floor_ss_ps": 0.0,
+          "sram_floor_tt_ps": 0.0,
+          "t_min_phys_ss_ps": 473.84,
+          "t_min_phys_tt_ps": 276.12,
+          "f_max_phys_ghz": 2.11,
+          "depth_bloat_ratio": 1.85,
+          "t_r2r_actual_ps": 1000.0,
+          "eta_timing_r2r": 0.4738,
+          "phys_timing_note": ""
         },
         "guardrail": {
           "status": "ARCH_MISMATCH",
@@ -1090,6 +1248,14 @@
             "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
             "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
             "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "timing",
+            "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+            "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+            "inputs": "L_min_info=13级 (⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)), t_wire=23.8ps SS/13.6ps TT",
+            "result": "T_min,phys=473.8ps SS / 276.1ps TT (f_max,phys=2.11 GHz · 级数膨胀 1.85× · η_timing,R2R=47.4%)",
+            "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
           },
           {
             "group": "guardrail",
@@ -1210,7 +1376,21 @@
           "io_su_delay_ps": 300.0,
           "io_t_eff_ps": 700.0,
           "io_l_max_safe": 23.33,
-          "io_wns_ps": -500.0
+          "io_wns_ps": -500.0,
+          "l_min_info": 11,
+          "l_min_info_basis": "⌈log₂(8)⌉=3 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)",
+          "t_wire_ss_ps": 22.64,
+          "t_wire_tt_ps": 12.94,
+          "sram_in_crit_path": false,
+          "sram_floor_ss_ps": 0.0,
+          "sram_floor_tt_ps": 0.0,
+          "t_min_phys_ss_ps": 412.64,
+          "t_min_phys_tt_ps": 240.44,
+          "f_max_phys_ghz": 2.423,
+          "depth_bloat_ratio": 2.18,
+          "t_r2r_actual_ps": 1000.0,
+          "eta_timing_r2r": 0.4126,
+          "phys_timing_note": ""
         },
         "guardrail": {
           "status": "CHEAT_ALERT",
@@ -1268,6 +1448,14 @@
             "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
             "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
             "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "timing",
+            "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+            "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+            "inputs": "L_min_info=11级 (⌈log₂(8)⌉=3 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)), t_wire=22.6ps SS/12.9ps TT",
+            "result": "T_min,phys=412.6ps SS / 240.4ps TT (f_max,phys=2.42 GHz · 级数膨胀 2.18× · η_timing,R2R=41.3%)",
+            "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
           },
           {
             "group": "guardrail",
@@ -1363,7 +1551,21 @@
           "io_su_delay_ps": 300.0,
           "io_t_eff_ps": 700.0,
           "io_l_max_safe": 23.33,
-          "io_wns_ps": -310.0
+          "io_wns_ps": -310.0,
+          "l_min_info": 16,
+          "l_min_info_basis": "⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]",
+          "t_wire_ss_ps": 6.73,
+          "t_wire_tt_ps": 3.85,
+          "sram_in_crit_path": false,
+          "sram_floor_ss_ps": 0.0,
+          "sram_floor_tt_ps": 0.0,
+          "t_min_phys_ss_ps": 546.73,
+          "t_min_phys_tt_ps": 318.85,
+          "f_max_phys_ghz": 1.829,
+          "depth_bloat_ratio": 3.06,
+          "t_r2r_actual_ps": 1100.0,
+          "eta_timing_r2r": 0.497,
+          "phys_timing_note": ""
         },
         "guardrail": {
           "status": "OPTIMIZE_HIGH",
@@ -1435,6 +1637,14 @@
             "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
             "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps",
             "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "timing",
+            "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+            "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+            "inputs": "L_min_info=16级 (⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]), t_wire=6.7ps SS/3.9ps TT",
+            "result": "T_min,phys=546.7ps SS / 318.9ps TT (f_max,phys=1.83 GHz · 级数膨胀 3.06× · η_timing,R2R=49.7%)",
+            "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
           },
           {
             "group": "guardrail",
@@ -1516,7 +1726,21 @@
           "io_su_delay_ps": 300.0,
           "io_t_eff_ps": 700.0,
           "io_l_max_safe": 23.33,
-          "io_wns_ps": -310.0
+          "io_wns_ps": -310.0,
+          "l_min_info": 16,
+          "l_min_info_basis": "⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]",
+          "t_wire_ss_ps": 6.73,
+          "t_wire_tt_ps": 3.85,
+          "sram_in_crit_path": false,
+          "sram_floor_ss_ps": 0.0,
+          "sram_floor_tt_ps": 0.0,
+          "t_min_phys_ss_ps": 546.73,
+          "t_min_phys_tt_ps": 318.85,
+          "f_max_phys_ghz": 1.829,
+          "depth_bloat_ratio": 3.06,
+          "t_r2r_actual_ps": 1100.0,
+          "eta_timing_r2r": 0.497,
+          "phys_timing_note": ""
         },
         "guardrail": {
           "status": "PASS",
@@ -1588,6 +1812,14 @@
             "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
             "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-310.0 ps",
             "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "timing",
+            "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+            "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+            "inputs": "L_min_info=16级 (⌈log₂(16)⌉=4 + ⌈log₂(64)⌉=6 + (⌈log₂(6)⌉+3)=6[同拍竞争]), t_wire=6.7ps SS/3.9ps TT",
+            "result": "T_min,phys=546.7ps SS / 318.9ps TT (f_max,phys=1.83 GHz · 级数膨胀 3.06× · η_timing,R2R=49.7%)",
+            "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
           },
           {
             "group": "guardrail",
@@ -1722,7 +1954,21 @@
           "io_su_delay_ps": 300.0,
           "io_t_eff_ps": 700.0,
           "io_l_max_safe": 23.33,
-          "io_wns_ps": -500.0
+          "io_wns_ps": -500.0,
+          "l_min_info": 13,
+          "l_min_info_basis": "⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)",
+          "t_wire_ss_ps": 23.84,
+          "t_wire_tt_ps": 13.62,
+          "sram_in_crit_path": false,
+          "sram_floor_ss_ps": 0.0,
+          "sram_floor_tt_ps": 0.0,
+          "t_min_phys_ss_ps": 473.84,
+          "t_min_phys_tt_ps": 276.12,
+          "f_max_phys_ghz": 2.11,
+          "depth_bloat_ratio": 1.85,
+          "t_r2r_actual_ps": 1000.0,
+          "eta_timing_r2r": 0.4738,
+          "phys_timing_note": ""
         },
         "guardrail": {
           "status": "ARCH_MISMATCH",
@@ -1778,6 +2024,14 @@
             "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
             "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
             "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "timing",
+            "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+            "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+            "inputs": "L_min_info=13级 (⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)), t_wire=23.8ps SS/13.6ps TT",
+            "result": "T_min,phys=473.8ps SS / 276.1ps TT (f_max,phys=2.11 GHz · 级数膨胀 1.85× · η_timing,R2R=47.4%)",
+            "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
           },
           {
             "group": "guardrail",
@@ -1898,7 +2152,21 @@
           "io_su_delay_ps": 300.0,
           "io_t_eff_ps": 700.0,
           "io_l_max_safe": 23.33,
-          "io_wns_ps": -500.0
+          "io_wns_ps": -500.0,
+          "l_min_info": 13,
+          "l_min_info_basis": "⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)",
+          "t_wire_ss_ps": 14.7,
+          "t_wire_tt_ps": 8.4,
+          "sram_in_crit_path": false,
+          "sram_floor_ss_ps": 0.0,
+          "sram_floor_tt_ps": 0.0,
+          "t_min_phys_ss_ps": 464.7,
+          "t_min_phys_tt_ps": 270.9,
+          "f_max_phys_ghz": 2.152,
+          "depth_bloat_ratio": 1.85,
+          "t_r2r_actual_ps": 1000.0,
+          "eta_timing_r2r": 0.4647,
+          "phys_timing_note": ""
         },
         "guardrail": {
           "status": "PASS",
@@ -1953,6 +2221,14 @@
             "inputs": "IO=0ps, SU=300ps, t_gate=30ps",
             "result": "T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps",
             "explain": "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。"
+          },
+          {
+            "group": "timing",
+            "title": "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+            "formula": "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+            "inputs": "L_min_info=13级 (⌈log₂(32)⌉=5 + (⌈log₂(4)⌉+1)=3 + 5(2048b对齐/握手)), t_wire=14.7ps SS/8.4ps TT",
+            "result": "T_min,phys=464.7ps SS / 270.9ps TT (f_max,phys=2.15 GHz · 级数膨胀 1.85× · η_timing,R2R=46.5%)",
+            "explain": "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。"
           },
           {
             "group": "guardrail",

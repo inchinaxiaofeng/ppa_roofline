@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -35,6 +37,10 @@ class TestBachCoreCalibration(unittest.TestCase):
         self.assertTrue(ts.guardrail.is_legal)
         self.assertEqual(ts.timing.r2r_wns_ps, -100.0)
         self.assertEqual(ts.timing.io_wns_ps, -310.0)
+        self.assertEqual(ts.timing.l_min_info, 16)
+        self.assertAlmostEqual(ts.timing.t_min_phys_ss_ps, 546.73, places=1)
+        self.assertAlmostEqual(ts.timing.depth_bloat_ratio, 3.06, places=2)
+        self.assertAlmostEqual(ts.timing.eta_timing_r2r, 0.4970, places=3)
         self.assertTrue(any("DEEP_LOGIC_LEVELS" in f for f in ts.timing.bottleneck_flags))
         self.assertTrue(any("SEVERE_WNS" in f for f in ts.timing.bottleneck_flags))
         self.assertTrue(any("R2R_vs_BOUNDARY_GAP" in f for f in ts.timing.bottleneck_flags))
@@ -62,7 +68,11 @@ class TestBachCoreCalibration(unittest.TestCase):
         self.assertAlmostEqual(rv.area.eta_total, 0.6263, places=3)
         self.assertEqual(rv.guardrail.status, "PASS")
         self.assertEqual(rv.timing.t_eff_ps, 400.0)
+        self.assertEqual(rv.timing.l_min_info, 16)
+        self.assertAlmostEqual(rv.timing.t_min_phys_ss_ps, 546.13, places=1)
+        self.assertAlmostEqual(rv.timing.depth_bloat_ratio, 2.25, places=2)
         self.assertTrue(any("IO_BOUNDARY_CLIFF" in f for f in rv.timing.bottleneck_flags))
+        self.assertTrue(any("PHYS_TIMING_EXCEEDS_IO_WINDOW" in f for f in rv.timing.bottleneck_flags))
         # Dispatch ceiling check (7KB packet, 5 setup + 3.2 * 20 = 69 cycles)
         fw_disp = rv.throughput.ceilings["firmware_no_wb_bypass"]
         self.assertAlmostEqual(fw_disp["total_cycles"], 69.0, places=2)
@@ -298,6 +308,129 @@ class TestGenericModuleAndOutputs(unittest.TestCase):
         self.assertAlmostEqual(ev.area.a_arch_um2 / 1e3, 41.28, places=1)
         self.assertEqual(ev.area.breakdown["a_comb_contention_arch_um2"], 0.0)
         self.assertFalse(ev.area.breakdown["same_cycle_contention"])
+        self.assertEqual(ev.timing.l_min_info, 13)
+
+    def test_first_principles_timing_all_modules_and_generic(self) -> None:
+        cfg = pr.load_config(pr.DEFAULT_CONFIG_PATH)
+        mods, _ = pr.evaluate_all(cfg)
+        by_id = {m.module_id: m for m in mods}
+
+        expected_lmin = {"TS": 16, "DTE": 13, "RVCore": 16, "VU": 18, "MU": 10, "Cmem": 9}
+        for mid, lmin in expected_lmin.items():
+            t = by_id[mid].timing
+            self.assertEqual(t.l_min_info, lmin, msg=mid)
+            self.assertIsNotNone(t.t_min_phys_ss_ps, msg=mid)
+            self.assertIsNotNone(t.t_min_phys_tt_ps, msg=mid)
+            self.assertGreater(t.t_min_phys_ss_ps, t.t_min_phys_tt_ps, msg=mid)
+            self.assertIsNotNone(t.f_max_phys_ghz, msg=mid)
+
+        # Cmem SRAM critical path floor dominates R2R (~897.6 ps SS / ~523.1 ps TT)
+        cm_t = by_id["Cmem"].timing
+        self.assertTrue(cm_t.sram_in_crit_path)
+        self.assertAlmostEqual(cm_t.t_min_phys_ss_ps, 897.59, places=1)
+        self.assertAlmostEqual(cm_t.t_min_phys_tt_ps, 523.09, places=1)
+        self.assertAlmostEqual(cm_t.depth_bloat_ratio, 2.67, places=2)
+        self.assertAlmostEqual(cm_t.eta_timing_r2r, 0.8691, places=3)
+
+        # MU large-array wire span (~182.7 ps from sqrt(A_arch))
+        mu_t = by_id["MU"].timing
+        self.assertGreater(mu_t.t_wire_ss_ps, 150.0)
+        self.assertAlmostEqual(mu_t.t_min_phys_ss_ps, 542.72, places=1)
+
+        # Generic module default (12L) and custom mux_ways/adder_bits/pipe_stages
+        gen_def = pr.evaluate_module(
+            "GenDef",
+            {"archetype": "generic", "spec": {}, "actuals": {"dc_area_um2": 50000.0, "logic_levels": 18}},
+            cfg["tech_lib"],
+        )
+        self.assertEqual(gen_def.timing.l_min_info, 12)
+        self.assertAlmostEqual(gen_def.timing.depth_bloat_ratio, 1.5, places=2)
+
+        gen_custom = pr.evaluate_module(
+            "GenPipe",
+            {
+                "archetype": "generic",
+                "spec": {"mux_ways": 16, "adder_bits": 32, "pipe_stages": 2},
+                "actuals": {"dc_area_um2": 50000.0, "logic_levels": 12},
+            },
+            cfg["tech_lib"],
+        )
+        # mux(4) + adder(6) + ctrl(2) = 12 / 2 pipe_stages = 6
+        self.assertEqual(gen_custom.timing.l_min_info, 6)
+        self.assertAlmostEqual(gen_custom.timing.depth_bloat_ratio, 2.0, places=2)
+
+    def test_js_timing_parity_with_python(self) -> None:
+        node_bin = shutil.which("node") or ("/opt/homebrew/bin/node" if Path("/opt/homebrew/bin/node").exists() else None)
+        if not node_bin:
+            self.skipTest("node binary not available for JS parity check")
+
+        app_js = Path(__file__).resolve().parent / "web" / "app.js"
+        cfg = pr.load_config(pr.DEFAULT_CONFIG_PATH)
+        mods, _ = pr.evaluate_all(cfg)
+        py_timing = {
+            m.module_id: {
+                "l_min_info": m.timing.l_min_info,
+                "t_min_phys_ss_ps": m.timing.t_min_phys_ss_ps,
+                "t_min_phys_tt_ps": m.timing.t_min_phys_tt_ps,
+                "f_max_phys_ghz": m.timing.f_max_phys_ghz,
+                "depth_bloat_ratio": m.timing.depth_bloat_ratio,
+                "eta_timing_r2r": m.timing.eta_timing_r2r,
+                "flags": m.timing.bottleneck_flags,
+            }
+            for m in mods
+        }
+
+        js_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const sandbox = {
+  console, Math, Number, String, Boolean, Array, Object, JSON, Infinity,
+  document: {
+    addEventListener: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  },
+  localStorage: { getItem: () => 'dark', setItem: () => {} },
+  fetch: async () => { throw new Error('no fetch'); },
+  window: {},
+};
+sandbox.globalThis = sandbox;
+// Expose jsEvaluateModule right before the closing IIFE
+const patched = code.replace('document.addEventListener("DOMContentLoaded", init);', 'globalThis.__jsEval = jsEvaluateModule;');
+vm.runInNewContext(patched, sandbox);
+const out = {};
+for (const [mid, mcfg] of Object.entries(cfg.modules)) {
+  const ev = sandbox.__jsEval(mid, mcfg, cfg.tech_lib);
+  out[mid] = {
+    l_min_info: ev.timing.l_min_info,
+    t_min_phys_ss_ps: ev.timing.t_min_phys_ss_ps,
+    t_min_phys_tt_ps: ev.timing.t_min_phys_tt_ps,
+    f_max_phys_ghz: ev.timing.f_max_phys_ghz,
+    depth_bloat_ratio: ev.timing.depth_bloat_ratio,
+    eta_timing_r2r: ev.timing.eta_timing_r2r,
+    flags: ev.timing.bottleneck_flags,
+  };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", js_script, str(app_js), str(pr.DEFAULT_CONFIG_PATH)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        js_timing = json.loads(proc.stdout)
+        self.assertEqual(set(js_timing.keys()), set(py_timing.keys()))
+        for mid in py_timing:
+            self.assertEqual(js_timing[mid]["l_min_info"], py_timing[mid]["l_min_info"], msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["t_min_phys_ss_ps"], py_timing[mid]["t_min_phys_ss_ps"], places=2, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["t_min_phys_tt_ps"], py_timing[mid]["t_min_phys_tt_ps"], places=2, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["f_max_phys_ghz"], py_timing[mid]["f_max_phys_ghz"], places=3, msg=mid)
+            self.assertEqual(js_timing[mid]["depth_bloat_ratio"], py_timing[mid]["depth_bloat_ratio"], msg=mid)
+            self.assertEqual(js_timing[mid]["eta_timing_r2r"], py_timing[mid]["eta_timing_r2r"], msg=mid)
+            self.assertEqual(js_timing[mid]["flags"], py_timing[mid]["flags"], msg=mid)
 
     def test_calculations_present_all_modules(self) -> None:
         cfg = pr.load_config(pr.DEFAULT_CONFIG_PATH)

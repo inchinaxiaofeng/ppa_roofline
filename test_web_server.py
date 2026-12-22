@@ -196,6 +196,18 @@ class TestWebServerAPI(unittest.TestCase):
         self.assertAlmostEqual(cand["area"]["a_arch_um2"] / 1e3, 41.28, places=1)
         self.assertGreaterEqual(len(cand["calculations"]), 5)
         self.assertEqual(res["delta"]["t_eff_ps"], -300.0)
+        self.assertEqual(cand["timing"]["l_min_info"], 13)
+        self.assertIsNotNone(cand["timing"]["t_min_phys_ss_ps"])
+
+        # RVCore first-principles timing proves IO boundary registering is mandatory
+        status, _, raw = self._request("POST", "/api/evaluate", {"module": "RVCore"})
+        self.assertEqual(status, 200)
+        rv_res = json.loads(raw.decode("utf-8"))
+        rv_t = rv_res["candidate"]["timing"]
+        self.assertEqual(rv_t["l_min_info"], 16)
+        self.assertAlmostEqual(rv_t["t_min_phys_ss_ps"], 546.13, places=1)
+        self.assertAlmostEqual(rv_t["depth_bloat_ratio"], 2.25, places=2)
+        self.assertTrue(any("PHYS_TIMING_EXCEEDS_IO_WINDOW" in f for f in rv_t["bottleneck_flags"]))
 
         # Invalid actuals_overrides type -> 400
         status, _, _ = self._request(

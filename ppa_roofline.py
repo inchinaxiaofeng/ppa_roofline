@@ -81,6 +81,20 @@ class TimingResult:
     io_t_eff_ps: float = 1000.0
     io_l_max_safe: float = 33.33
     io_wns_ps: Optional[float] = None
+    l_min_info: Optional[int] = None
+    l_min_info_basis: str = ""
+    t_wire_ss_ps: Optional[float] = None
+    t_wire_tt_ps: Optional[float] = None
+    sram_in_crit_path: bool = False
+    sram_floor_ss_ps: float = 0.0
+    sram_floor_tt_ps: float = 0.0
+    t_min_phys_ss_ps: Optional[float] = None
+    t_min_phys_tt_ps: Optional[float] = None
+    f_max_phys_ghz: Optional[float] = None
+    depth_bloat_ratio: Optional[float] = None
+    t_r2r_actual_ps: Optional[float] = None
+    eta_timing_r2r: Optional[float] = None
+    phys_timing_note: str = ""
 
 
 @dataclass
@@ -238,21 +252,150 @@ def evaluate_rv_dispatch(
     }
 
 
-def _resolve_vt_tier(actuals: Dict[str, Any], tech: Dict[str, Any]) -> Tuple[str, float]:
-    """Resolve VT tier name and effective single-gate delay (ps) from tech_lib.vt_tiers."""
+def _resolve_vt_gate_delays(actuals: Dict[str, Any], tech: Dict[str, Any]) -> Tuple[str, float, float]:
+    """Resolve VT tier name and SS/TT single-gate delays (ps) from tech_lib.vt_tiers."""
     raw_tier = str(actuals.get("vt_tier", "SVT")).strip() or "SVT"
     vt_tiers = tech.get("vt_tiers") or {}
-    default_gate = float(tech.get("ss_gate_delay_ps", 30.0))
+    ss_over_tt = float(tech.get("corner_tmin_ss_over_tt", 1.71))
+    default_ss = float(tech.get("ss_gate_delay_ps", 30.0))
+    default_tt = float(tech.get("t_fo4_tt_ps", default_ss / ss_over_tt))
     for k, v in vt_tiers.items():
         if k.upper() == raw_tier.upper() and isinstance(v, dict):
-            return k, float(v.get("gate_delay_ps", default_gate))
-    return raw_tier.upper(), default_gate
+            g_ss = float(v.get("gate_delay_ps", default_ss))
+            g_tt = float(v.get("gate_delay_tt_ps", g_ss / ss_over_tt))
+            return k, g_ss, g_tt
+    return raw_tier.upper(), default_ss, default_tt
 
 
-def evaluate_timing(actuals: Dict[str, Any], tech: Dict[str, Any], module_id: str) -> TimingResult:
-    """Compute R2R vs IO timing windows, VT-aware safe logic ceiling, and bottleneck flags."""
+def _resolve_vt_tier(actuals: Dict[str, Any], tech: Dict[str, Any]) -> Tuple[str, float]:
+    """Resolve VT tier name and effective SS single-gate delay (ps) from tech_lib.vt_tiers."""
+    tier, g_ss, _ = _resolve_vt_gate_delays(actuals, tech)
+    return tier, g_ss
+
+
+def calc_first_principles_timing(
+    module_id: str,
+    cfg: Optional[Dict[str, Any]],
+    area: Optional[AreaResult],
+    timing_cfg: Dict[str, Any],
+    tech: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Derive information-theoretic minimum logic depth (L_min_info) and first-principles T_min_phys."""
+    mod_cfg = cfg or {}
+    spec = mod_cfg.get("spec", {})
+    actuals = mod_cfg.get("actuals", {})
+    archetype = str(mod_cfg.get("archetype", "generic")).lower()
+    phys_note = ""
+
+    if archetype == "scheduler":
+        num_users = max(int(spec.get("num_users", 16)), 2)
+        num_tasks = max(int(spec.get("num_tasks", 64)), 2)
+        ack_ch = max(int(spec.get("ack_channels", 6)), 2)
+        same_cont = bool(spec.get("same_cycle_contention", True))
+        u_lvl = math.ceil(math.log2(num_users))
+        t_lvl = math.ceil(math.log2(num_tasks))
+        ack_lvl = (math.ceil(math.log2(ack_ch)) + 3) if same_cont else 3
+        l_min_info = u_lvl + t_lvl + ack_lvl
+        basis = (
+            f"⌈log₂({num_users})⌉={u_lvl} + ⌈log₂({num_tasks})⌉={t_lvl} + "
+            + (f"(⌈log₂({ack_ch})⌉+3)={ack_lvl}[同拍竞争]" if same_cont else "3[流水化]")
+        )
+    elif archetype == "dma":
+        in_depth = max(int(spec.get("in_buf_depth", 32)), 2)
+        max_ch = max(int(spec.get("num_inch", 4)), int(spec.get("num_outch", 4)), 2)
+        d_lvl = math.ceil(math.log2(in_depth))
+        c_lvl = math.ceil(math.log2(max_ch)) + 1
+        a_lvl = 5
+        l_min_info = d_lvl + c_lvl + a_lvl
+        basis = f"⌈log₂({in_depth})⌉={d_lvl} + (⌈log₂({max_ch})⌉+1)={c_lvl} + 5(2048b对齐/握手)"
+    elif archetype == "scalar_core":
+        l_min_info = (math.ceil(math.log2(32)) + 1) + math.ceil(math.log2(32)) + 5
+        basis = "32b前缀加法(6) + 32项RF读(5) + 2发射译码/旁路/DTCM选择(5)"
+        phys_note = "4KB ITCM + 8KB DTCM 含 SRAM 宏访问（未打拍直读受 720ps SS / 420ps TT 宏底线约束）"
+    elif archetype == "vector_dsa":
+        csa_lvl = math.ceil(math.log(24.0) / math.log(1.5))
+        l_min_info = csa_lvl + 5 + 5
+        basis = f"FP32尾数CSA树⌈log₁.₅(24)⌉={csa_lvl} + 对齐/LZA(5) + 24b前缀舍入(5)"
+        phys_note = "R2R 数据通路按 18 级计；68KB VRF/MRF SRAM 宏读取另有 720ps SS / 420ps TT 访问底线"
+    elif archetype == "matrix_dsa":
+        k_tile = max(int((spec.get("min_tile_primitive") or {}).get("k", 128)), 2)
+        pipe_stages = max(int(spec.get("pipe_stages", 2)), 1)
+        csa_lvl = math.ceil(math.log(float(k_tile)) / math.log(1.5))
+        total_ops_lvl = csa_lvl + 7
+        l_min_info = math.ceil(total_ops_lvl / pipe_stages)
+        basis = f"(⌈log₁.₅(K={k_tile})⌉={csa_lvl}+7指数对齐/FP32累加)/{pipe_stages}级流水"
+        phys_note = "36MiB Mmem 宏读取已由流水级隔离（720ps SS / 420ps TT）；大阵列跨度线长是关键物理项"
+    elif archetype == "memory_subsys":
+        num_banks = max(int(spec.get("num_banks", 8)), 2)
+        b_lvl = math.ceil(math.log2(num_banks))
+        l_min_info = b_lvl + 4 + 2
+        basis = f"⌈log₂({num_banks}Bank)⌉={b_lvl} + ECC异或树(4) + 数据/Scale选通(2)"
+        phys_note = "128KB SRAM 宏直接落在读关键路径上（720ps SS / 420ps TT 宏访问底线主导总下界）"
+    else:
+        has_mux = spec.get("mux_ways") is not None
+        has_add = spec.get("adder_bits") is not None
+        if has_mux or has_add:
+            mux_l = math.ceil(math.log2(max(int(spec["mux_ways"]), 2))) if has_mux else 0
+            add_l = (math.ceil(math.log2(max(int(spec["adder_bits"]), 2))) + 1) if has_add else 0
+            base_l = mux_l + add_l + int(spec.get("ctrl_levels", 2))
+            basis = f"Mux({mux_l}) + Adder({add_l}) + Ctrl({int(spec.get('ctrl_levels', 2))})"
+        else:
+            base_l = 12
+            basis = "通用默认树深(12级)"
+        pipe_stages = max(int(spec.get("pipe_stages", 1)), 1)
+        l_min_info = max(1, math.ceil(base_l / pipe_stages))
+        if pipe_stages > 1:
+            basis += f" / {pipe_stages}级流水"
+
+    a_arch_um2 = area.a_arch_um2 if area is not None else float(actuals.get("dc_area_um2", 1.0))
+    side_mm = math.sqrt(max(a_arch_um2, 1.0)) / 1000.0
+    t_wire_ss = side_mm * float(tech.get("t_wire_ps_per_mm_ss", 28.0))
+    t_wire_tt = side_mm * float(tech.get("t_wire_ps_per_mm_tt", 16.0))
+
+    gate_ss = float(timing_cfg.get("gate_ss_ps", tech.get("ss_gate_delay_ps", 30.0)))
+    gate_tt = float(timing_cfg.get("gate_tt_ps", tech.get("t_fo4_tt_ps", 17.5)))
+    t_clkq_ss = float(tech.get("t_clkq_setup_ss_ps", 60.0))
+    t_clkq_tt = float(tech.get("t_clkq_setup_tt_ps", 35.0))
+
+    sram_in_crit = bool(spec.get("sram_in_crit_path", False))
+    sram_floor_ss = float(tech.get("sram_access_floor_ss_ps", 720.0)) if sram_in_crit else 0.0
+    sram_floor_tt = float(tech.get("sram_access_floor_tt_ps", 420.0)) if sram_in_crit else 0.0
+
+    r2r_ss = t_clkq_ss + l_min_info * gate_ss + t_wire_ss
+    r2r_tt = t_clkq_tt + l_min_info * gate_tt + t_wire_tt
+    sram_path_ss = (sram_floor_ss + l_min_info * 0.5 * gate_ss + t_wire_ss) if sram_in_crit else 0.0
+    sram_path_tt = (sram_floor_tt + l_min_info * 0.5 * gate_tt + t_wire_tt) if sram_in_crit else 0.0
+
+    t_min_phys_ss_ps = max(r2r_ss, sram_path_ss)
+    t_min_phys_tt_ps = max(r2r_tt, sram_path_tt)
+    f_max_phys_ghz = round(1000.0 / t_min_phys_ss_ps, 3) if t_min_phys_ss_ps > 0 else None
+
+    return {
+        "l_min_info": int(l_min_info),
+        "l_min_info_basis": basis,
+        "side_mm": round(side_mm, 4),
+        "t_wire_ss_ps": round(t_wire_ss, 2),
+        "t_wire_tt_ps": round(t_wire_tt, 2),
+        "sram_in_crit_path": sram_in_crit,
+        "sram_floor_ss_ps": round(sram_floor_ss, 2),
+        "sram_floor_tt_ps": round(sram_floor_tt, 2),
+        "t_min_phys_ss_ps": round(t_min_phys_ss_ps, 2),
+        "t_min_phys_tt_ps": round(t_min_phys_tt_ps, 2),
+        "f_max_phys_ghz": f_max_phys_ghz,
+        "phys_timing_note": phys_note,
+    }
+
+
+def evaluate_timing(
+    actuals: Dict[str, Any],
+    tech: Dict[str, Any],
+    module_id: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    area: Optional[AreaResult] = None,
+) -> TimingResult:
+    """Compute R2R vs IO timing windows, first-principles T_min_phys/L_min_info, and bottleneck flags."""
     clk_ps = float(tech.get("clk_period_ps", 1000.0))
-    vt_tier, gate_ps = _resolve_vt_tier(actuals, tech)
+    vt_tier, gate_ps, gate_tt_ps = _resolve_vt_gate_delays(actuals, tech)
     ss_over_tt = float(tech.get("corner_tmin_ss_over_tt", 1.71))
 
     use_margin = bool(actuals.get("use_signoff_margin", False))
@@ -323,6 +466,31 @@ def evaluate_timing(actuals: Dict[str, Any], tech: Dict[str, Any], module_id: st
     if corner == "ss_cold_6t" and wns_ps is not None and wns_ps < -300.0:
         flags.append("VU_6T_UNCONVERGED (9T convergence adds +35% area)")
 
+    fp_timing = calc_first_principles_timing(
+        module_id,
+        cfg,
+        area,
+        {"gate_ss_ps": gate_ps, "gate_tt_ps": gate_tt_ps},
+        tech,
+    )
+    l_min_info = fp_timing["l_min_info"]
+    t_min_phys_ss_ps = fp_timing["t_min_phys_ss_ps"]
+    depth_bloat_ratio = round(logic_levels / l_min_info, 2) if (logic_levels and l_min_info) else None
+    t_r2r_actual_ps = (
+        (clk_ps - r2r_wns_ps)
+        if r2r_wns_ps is not None
+        else (tmin_ss_est_ps if tmin_ss_est_ps is not None else tmin_actual_ps)
+    )
+    eta_timing_r2r = (
+        round(t_min_phys_ss_ps / t_r2r_actual_ps, 4)
+        if (t_r2r_actual_ps is not None and t_r2r_actual_ps > 0)
+        else None
+    )
+    if io_ps > 0 and t_min_phys_ss_ps > io_t_eff_ps:
+        flags.append(
+            f"PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys={t_min_phys_ss_ps:.1f} ps > IO T_eff={io_t_eff_ps:.0f} ps; registering IO boundary mandatory)"
+        )
+
     return TimingResult(
         clk_period_ps=clk_ps,
         t_eff_ps=round(t_eff_ps, 2),
@@ -347,6 +515,20 @@ def evaluate_timing(actuals: Dict[str, Any], tech: Dict[str, Any], module_id: st
         io_t_eff_ps=round(io_t_eff_ps, 2),
         io_l_max_safe=round(io_l_max_safe, 2),
         io_wns_ps=io_wns_ps,
+        l_min_info=l_min_info,
+        l_min_info_basis=fp_timing["l_min_info_basis"],
+        t_wire_ss_ps=fp_timing["t_wire_ss_ps"],
+        t_wire_tt_ps=fp_timing["t_wire_tt_ps"],
+        sram_in_crit_path=fp_timing["sram_in_crit_path"],
+        sram_floor_ss_ps=fp_timing["sram_floor_ss_ps"],
+        sram_floor_tt_ps=fp_timing["sram_floor_tt_ps"],
+        t_min_phys_ss_ps=t_min_phys_ss_ps,
+        t_min_phys_tt_ps=fp_timing["t_min_phys_tt_ps"],
+        f_max_phys_ghz=fp_timing["f_max_phys_ghz"],
+        depth_bloat_ratio=depth_bloat_ratio,
+        t_r2r_actual_ps=round(t_r2r_actual_ps, 2) if t_r2r_actual_ps is not None else None,
+        eta_timing_r2r=eta_timing_r2r,
+        phys_timing_note=fp_timing["phys_timing_note"],
     )
 
 
@@ -461,6 +643,23 @@ def _append_timing_and_guardrail_calcs(
             "把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。",
         )
     )
+    if timing.l_min_info is not None and timing.t_min_phys_ss_ps is not None:
+        bloat_txt = f" · 级数膨胀 {timing.depth_bloat_ratio:.2f}×" if timing.depth_bloat_ratio else ""
+        eta_t_txt = f" · η_timing,R2R={timing.eta_timing_r2r * 100:.1f}%" if timing.eta_timing_r2r else ""
+        sram_txt = f", SRAM宏底线={timing.sram_floor_ss_ps:.0f}ps" if timing.sram_in_crit_path else ""
+        note_suffix = f" {timing.phys_timing_note}。" if timing.phys_timing_note else ""
+        calcs.append(
+            _calc_step(
+                "timing",
+                "第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)",
+                "T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire)",
+                f"L_min_info={timing.l_min_info}级 ({timing.l_min_info_basis}), t_wire={timing.t_wire_ss_ps:.1f}ps SS/{timing.t_wire_tt_ps:.1f}ps TT{sram_txt}",
+                f"T_min,phys={timing.t_min_phys_ss_ps:.1f}ps SS / {timing.t_min_phys_tt_ps:.1f}ps TT (f_max,phys={timing.f_max_phys_ghz:.2f} GHz{bloat_txt}{eta_t_txt})",
+                "从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。"
+                + note_suffix
+                + "由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。",
+            )
+        )
     status_zh = {
         "PASS": "合法通过",
         "OPTIMIZE_HIGH": "高 ROI 合法优化空间",
@@ -560,7 +759,7 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
         metrics={"num_users": spec["num_users"], "num_tasks": spec["num_tasks"], "lut_lookup_ports": lut_ports},
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     cheat_reasons: List[str] = []
     warnings: List[str] = []
@@ -805,7 +1004,7 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
         },
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     # Anti-cheat invariant checks
     cheat_reasons: List[str] = []
@@ -954,7 +1153,7 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
         metrics={"wb_bypass": bool(spec.get("wb_bypass", False))},
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     cheat_reasons: List[str] = []
     warnings: List[str] = []
@@ -1095,7 +1294,7 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         },
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     cheat_reasons: List[str] = []
     warnings: List[str] = []
@@ -1253,7 +1452,7 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         },
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     cheat_reasons: List[str] = []
     warnings: List[str] = []
@@ -1390,7 +1589,7 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
         metrics={"scale_ff_over_sram_ratio": round(max_ff_over_sram, 2)},
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     arch_reasons: List[str] = []
     warnings: List[str] = []
@@ -1516,7 +1715,7 @@ def evaluate_generic(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) 
         metrics=metrics,
     )
 
-    timing = evaluate_timing(actuals, tech, module_id)
+    timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
 
     cheat_reasons: List[str] = []
     warnings: List[str] = []
@@ -1728,9 +1927,9 @@ def render_markdown(
     lines.append("")
     lines.append(
         "| Module | Archetype | VT | Tier-0 $A_{\\text{phys}}$ | Tier-1 $A_{\\text{arch}}$ | DC $A_{\\text{DC}}$ | "
-        "FP Bound | $\\eta_{\\text{arch}}$ | $\\eta_{\\text{RTL}}$ | $\\eta_{\\text{total}}$ | R2R / IO WNS / Levels | Guardrail |"
+        "FP Bound | $\\eta_{\\text{arch}}$ | $\\eta_{\\text{RTL}}$ | $\\eta_{\\text{total}}$ | R2R / IO WNS / Levels | $T_{\\min,\\text{phys}}$ / $L_{\\min}$ | Guardrail |"
     )
-    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|")
 
     for m in modules:
         tag = f"*{m.module_id} (ref)*" if m.is_reference else f"**{m.module_id}**"
@@ -1739,11 +1938,16 @@ def render_markdown(
         wns_str = "—" if m.timing.wns_ps is None else f"{m.timing.wns_ps:.1f} ps"
         wns_detail = f"R2R {r2r_str} / IO {io_str} ps" if (m.timing.r2r_wns_ps is not None or m.timing.io_wns_ps is not None) else wns_str
         lvl_str = "—" if m.timing.logic_levels is None else f"{m.timing.logic_levels}L"
+        if m.timing.t_min_phys_ss_ps is not None and m.timing.l_min_info is not None:
+            bloat_s = f" ({m.timing.depth_bloat_ratio:.2f}×)" if m.timing.depth_bloat_ratio else ""
+            phys_t_str = f"{m.timing.t_min_phys_ss_ps:.0f}ps SS / {m.timing.l_min_info}L{bloat_s}"
+        else:
+            phys_t_str = "—"
         lines.append(
             f"| {tag} | `{m.archetype}` | `{m.timing.vt_tier}` | {fmt_area(m.area.a_phys_um2)} | {fmt_area(m.area.a_arch_um2)} | "
             f"{fmt_area(m.area.a_dc_um2)} | {fmt_area(m.area.a_fp_bound_um2)} | "
             f"{fmt_pct(m.area.eta_arch)} | **{fmt_pct(m.area.eta_rtl)}** | {fmt_pct(m.area.eta_total)} | "
-            f"{wns_detail} / {lvl_str} | `{m.guardrail.status}` |"
+            f"{wns_detail} / {lvl_str} | {phys_t_str} | `{m.guardrail.status}` |"
         )
         if m.archetype == "matrix_dsa" and "eta_logic_total" in m.area.breakdown:
             bd = m.area.breakdown
@@ -1751,7 +1955,7 @@ def render_markdown(
                 f"| &nbsp;&nbsp;↳ **MU (Logic-only)** | `non-SRAM` | `{m.timing.vt_tier}` | {fmt_area(bd['a_logic_phys_um2'])} | "
                 f"{fmt_area(bd['a_logic_arch_um2'])} | {fmt_area(bd['a_logic_dc_um2'])} | — | "
                 f"{fmt_pct(bd['eta_logic_arch'])} | **{fmt_pct(bd['eta_logic_rtl'])}** | "
-                f"**{fmt_pct(bd['eta_logic_total'])}** | — | `OPTIMIZE_LOGIC` |"
+                f"**{fmt_pct(bd['eta_logic_total'])}** | — | — | `OPTIMIZE_LOGIC` |"
             )
 
     lines.append("")
@@ -1785,6 +1989,17 @@ def render_markdown(
             + (f" | $f_{{\\max}}$ = {m.timing.f_max_ghz:.2f} GHz" if m.timing.f_max_ghz else "")
             + (f" | Flags: {', '.join(m.timing.bottleneck_flags)}" if m.timing.bottleneck_flags else " | Flags: none")
         )
+        if m.timing.l_min_info is not None and m.timing.t_min_phys_ss_ps is not None:
+            bloat_md = f" | Depth Bloat = **{m.timing.depth_bloat_ratio:.2f}×**" if m.timing.depth_bloat_ratio else ""
+            eta_t_md = f" | $\\eta_{{\\text{{timing,R2R}}}}$ = **{fmt_pct(m.timing.eta_timing_r2r)}**" if m.timing.eta_timing_r2r else ""
+            lines.append(
+                f"- **First-Principles Timing Lower Bound**: "
+                f"$L_{{\\min,\\text{{info}}}}$ = **{m.timing.l_min_info}L** ({m.timing.l_min_info_basis}) | "
+                f"$T_{{\\min,\\text{{phys}}}}$ = **{m.timing.t_min_phys_ss_ps:.1f} ps** SS / **{m.timing.t_min_phys_tt_ps:.1f} ps** TT "
+                f"($f_{{\\max,\\text{{phys}}}}$ = {m.timing.f_max_phys_ghz:.2f} GHz, $t_{{\\text{{wire}}}}$ = {m.timing.t_wire_ss_ps:.1f} ps SS)"
+                + bloat_md
+                + eta_t_md
+            )
         if m.power_mw is not None:
             lines.append(f"- **Power Anchor**: **{m.power_mw:.2f} mW**")
         if m.guardrail.warnings:
