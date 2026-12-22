@@ -53,6 +53,11 @@
     },
     "fp_inflation": 1.52,
     "sram_lef_fill_max": 0.53,
+    "pr_util_sram_regular": 0.7,
+    "pr_util_sram_strip": 0.6,
+    "pr_util_logic_ff": 0.55,
+    "fanout_buffer_tree_threshold": 32,
+    "ulvt_policy": "FORBIDDEN",
     "dte_power_anchor_mw": 93.61
   },
   "modules": {
@@ -83,7 +88,13 @@
           "a_comb_contention_arch_um2": 16530.0,
           "same_cycle_contention": true,
           "a_comb_phys_um2": 18989.2,
-          "a_comb_arch_um2": 42630.0
+          "a_comb_arch_um2": 42630.0,
+          "a_fp_tiered_um2": 214727.27,
+          "fp_sram_util": 0.7,
+          "fp_logic_util": 0.55,
+          "fp_sram_part_um2": 0.0,
+          "fp_logic_part_um2": 214727.27,
+          "sram_geometry": "regular"
         }
       },
       "throughput": {
@@ -183,11 +194,11 @@
         },
         {
           "group": "area",
-          "title": "四层面积汇总与效率 η",
-          "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
-          "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=118.1k µm², A_FP=179.5k µm²",
-          "result": "η_RTL=49.0%, η_total=28.9%",
-          "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。"
+          "title": "四层面积汇总、分档 PR 估算与效率 η",
+          "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；A_FP,tiered = A_SRAM/u_sram + A_logic/0.55",
+          "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=118.1k µm², A_FP=179.5k µm², 分档PR=214.7k µm²",
+          "result": "η_RTL=49.0%, η_total=28.9%（纯逻辑按 0.55 利用率 PR 估算 214.7k µm²）",
+          "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余；纯标准单元按 0.55 利用率折算后端 PR 占地。"
         },
         {
           "group": "throughput",
@@ -257,7 +268,13 @@
           "min_payload_kib": 57.0,
           "cfg_payload_kib": 64.0,
           "a_arch_min_depth_um2": 662799.52,
-          "ctrl_ff_um2": 48500.0
+          "ctrl_ff_um2": 48500.0,
+          "a_fp_tiered_um2": 1413454.55,
+          "fp_sram_util": 0.7,
+          "fp_logic_util": 0.55,
+          "fp_sram_part_um2": 0.0,
+          "fp_logic_part_um2": 1413454.55,
+          "sram_geometry": "regular"
         }
       },
       "throughput": {
@@ -384,8 +401,8 @@
           "title": "Payload 存储介质与四层面积",
           "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
           "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
-          "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%)",
-          "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+          "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)",
+          "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
         },
         {
           "group": "throughput",
@@ -451,7 +468,13 @@
           "sram_share_of_dc": 0.4629,
           "a_sram_phys_um2": 17694.72,
           "a_sram_lef_um2": 24904.0,
-          "all_instances_dc_um2": 161400.0
+          "all_instances_dc_um2": 161400.0,
+          "a_fp_tiered_um2": 94044.85,
+          "fp_sram_util": 0.6,
+          "fp_logic_util": 0.55,
+          "fp_sram_part_um2": 41506.67,
+          "fp_logic_part_um2": 52538.18,
+          "sram_geometry": "strip"
         }
       },
       "throughput": {
@@ -547,8 +570,8 @@
           "title": "标量核逻辑 + SRAM 四层总面积",
           "formula": "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k",
           "inputs": "单核 DC=53.8k µm²（3 核合计 161.4k µm²）",
-          "result": "A_phys=33.7k µm², A_arch=47.9k µm², η_RTL=89.0%",
-          "explain": "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐。"
+          "result": "A_phys=33.7k µm², A_arch=47.9k µm², η_RTL=89.0%（分档PR=94.0k µm², strip SRAM/0.60 + 逻辑/0.55）",
+          "explain": "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐；小宏按 strip 0.60 利用率折算 PR。"
         },
         {
           "group": "throughput",
@@ -614,7 +637,13 @@
           "a_sram_lef_um2": 136200.0,
           "datapath_ctrl_phys_um2": 362400.0,
           "datapath_ctrl_arch_um2": 522000.0,
-          "eta_rtl_9t_tight": 0.484
+          "eta_rtl_9t_tight": 0.484,
+          "a_fp_tiered_um2": 1816454.55,
+          "fp_sram_util": 0.6,
+          "fp_logic_util": 0.55,
+          "fp_sram_part_um2": 227000.0,
+          "fp_logic_part_um2": 1589454.55,
+          "sram_geometry": "strip"
         }
       },
       "throughput": {
@@ -700,8 +729,8 @@
           "title": "5 条向量算子流水线 + 格式控制",
           "formula": "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt",
           "inputs": "VALU 1400/1800, VSFU 2000/2800, 控制 100.0k µm²/170.0k µm²",
-          "result": "A_phys=446.0k µm², A_arch=658.2k µm², 6T DC=1.01 mm² (η_RTL=65.1%)",
-          "explain": "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%。"
+          "result": "A_phys=446.0k µm², A_arch=658.2k µm², 6T DC=1.01 mm² (η_RTL=65.1%, 分档PR=1.82 mm²)",
+          "explain": "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%；36 颗窄条宏按 strip 0.60 + 逻辑 0.55 折算 PR。"
         },
         {
           "group": "throughput",
@@ -772,7 +801,13 @@
           "a_logic_dc_um2": 7670000.0,
           "eta_logic_arch": 0.5409,
           "eta_logic_rtl": 0.7014,
-          "eta_logic_total": 0.3794
+          "eta_logic_total": 0.3794,
+          "a_fp_tiered_um2": 67095077.4,
+          "fp_sram_util": 0.7,
+          "fp_logic_util": 0.55,
+          "fp_sram_part_um2": 53149622.86,
+          "fp_logic_part_um2": 13945454.55,
+          "sram_geometry": "regular"
         }
       },
       "throughput": {
@@ -867,11 +902,11 @@
       "calculations": [
         {
           "group": "area",
-          "title": "36 MiB Mmem SRAM LEF 与后端宏填充墙",
-          "formula": "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)",
-          "inputs": "SRAM LEF=37.20 mm²（物理极限 31.71 mm², η_sram=85.2%），填充率上限 ρ_max=52.73%",
-          "result": "A_FP,bound = 70.56 mm²（8.4×8.4 mm）",
-          "explain": "36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地。"
+          "title": "36 MiB Mmem SRAM LEF、后端宏填充墙与分档 PR 对照",
+          "formula": "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)；A_FP,tiered = A_sram/0.70 + A_logic/0.55",
+          "inputs": "SRAM LEF=37.20 mm²（物理极限 31.71 mm², η_sram=85.2%），填充率上限 ρ_max=52.73%；分档PR: 37.20 mm²/0.70 + 7.67 mm²/0.55",
+          "result": "A_FP,bound = 70.56 mm²（8.4×8.4 mm） | 分档 PR = 67.10 mm²（与 Jeffrey 70.56 mm² 实测吻合度 ~95.1%）",
+          "explain": "36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地；按 12-22 后端分档规则（大宏 /0.70 + 逻辑 /0.55）估算得 67.10 mm²，与 70.56 mm² 真实 Floorplan 高度吻合。"
         },
         {
           "group": "area",
@@ -931,31 +966,50 @@
       "is_reference": true,
       "instance_count": 1,
       "area": {
-        "a_phys_um2": 1515962.88,
+        "a_phys_um2": 1977336.32,
         "a_arch_um2": 2314045.44,
         "a_dc_um2": 2550000.0,
         "a_sram_lef_um2": 1259456.0,
         "a_fp_bound_um2": 3876000.0,
         "a_fp_actual_um2": null,
-        "eta_arch": 0.6551,
+        "eta_arch": 0.8545,
         "eta_rtl": 0.9075,
-        "eta_total": 0.5945,
+        "eta_total": 0.7754,
         "breakdown": {
           "data_sram_lef_um2": 1259456.0,
-          "scale_sram_phys_um2": 57671.68,
+          "scale_read_ports": 9,
+          "scale_write_ports": 9,
+          "scale_sram_port_type": "2PRF_ERW",
+          "scale_multibank_replication": 9,
+          "scale_sram_1rw_ideal_um2": 57671.68,
+          "scale_sram_multiport_um2": 519045.12,
+          "scale_sram_phys_um2": 519045.12,
+          "a_phys_1rw_unconstrained_um2": 1515962.88,
           "scale_ff_arch_um2": 854589.44,
           "scale_ff_actual_um2": 1053818.88,
-          "scale_ff_over_sram_ratio": 18.27
+          "scale_ff_over_sram_1rw_ratio": 18.27,
+          "scale_ff_over_sram_multiport_ratio": 2.03,
+          "scale_ff_over_sram_ratio": 2.03,
+          "a_fp_tiered_um2": 4145666.49,
+          "fp_sram_util": 0.7,
+          "fp_logic_util": 0.55,
+          "fp_sram_part_um2": 1799222.86,
+          "fp_logic_part_um2": 2346443.64,
+          "sram_geometry": "regular"
         }
       },
       "throughput": {
-        "summary": "Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array; FF scale array is 18.3x SRAM physical floor.",
+        "summary": "Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array (9R9W); FF scale array is 2.03x port-feasible 9x 2PRF_ERW floor (vs 18.3x naive 1RW).",
         "ceilings": {
-          "data_sram_kib": 1024.0
+          "data_sram_kib": 1024.0,
+          "scale_read_ports": 9,
+          "scale_write_ports": 9
         },
-        "active_bottleneck": "ff_scale_array_medium_mismatch",
+        "active_bottleneck": "scale_array_multiport_vs_ff_tradeoff",
         "metrics": {
-          "scale_ff_over_sram_ratio": 18.27
+          "scale_ff_over_sram_1rw_ratio": 18.27,
+          "scale_ff_over_sram_multiport_ratio": 2.03,
+          "scale_ff_over_sram_ratio": 2.03
         }
       },
       "timing": {
@@ -1000,33 +1054,34 @@
         "phys_timing_note": "128KB SRAM 宏直接落在读关键路径上（720ps SS / 420ps TT 宏访问底线主导总下界）"
       },
       "guardrail": {
-        "status": "ARCH_MISMATCH",
+        "status": "PASS",
         "is_legal": true,
         "reasons": [
-          "FF storage array exceeds SRAM physical floor by 18.3x (>= 5.0x threshold; replace FF array with SRAM)"
+          "Legal implementation within Tier-1 guardrail (eta_rtl=90.7%, eta_arch=85.4%)"
         ],
         "warnings": [
+          "Scale array requires 9R9W (9x 2PRF_ERW optimistic floor=519.0k µm²), narrowing FF-vs-SRAM gap from 18.3x (unfair 1RW) to 2.03x; port/banking reduction is prerequisite before FF->SRAM swap",
           "MINOR_WNS (-32.8 ps)"
         ]
       },
       "power_mw": null,
-      "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.055 mm2 (18.3x SRAM floor 57.7k um2), nearly matching the entire 1 MiB data SRAM (1.26 mm2).",
+      "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.054 mm2 (18.3x vs unfair 1RW SRAM floor 57.7k um2, but only 2.03x vs 9R9W port-feasible 9x 2PRF_ERW floor 519.0k um2; port-feasible A_phys=1.98 mm2, eta_total=77.5%).",
       "calculations": [
         {
           "group": "area",
-          "title": "1 MiB Data SRAM vs 32 KiB Scale FF 介质失配",
-          "formula": "膨胀倍数 = Scale_FF 实测面积 (4.02 µm²/b) / SRAM 物理下界 (0.22 µm²/b)",
-          "inputs": "Data SRAM=1.26 mm² (1 MiB) vs Scale FF=1.05 mm² (32 KiB) vs SRAM底线=57.7k µm²",
-          "result": "Scale FF 膨胀 18.3×（几乎等于 32 倍容量的 Data SRAM！）",
-          "explain": "1024 深阵列强行用 FF 会触发巨大的译码与多路选择树，换成紧凑 SRAM 可立省 ~1.00 mm²。"
+          "title": "1 MiB Data SRAM vs 32 KiB Scale FF（9R9W 多口约束修正）",
+          "formula": "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；膨胀倍数 = Scale_FF / 端口可行下界",
+          "inputs": "Data SRAM=1.26 mm² (1 MiB) | Scale FF=1.05 mm² (32 KiB) | 1RW 理想=57.7k µm² (18.3×) | 9× 2PRF_ERW 端口可行=519.0k µm² (2.03×)",
+          "result": "端口可行 A_phys=1.98 mm² (η_total=77.5%, η_arch=85.4%)；忽略端口 1RW 下界=1.52 mm²",
+          "explain": "不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 18.3×，但实际需求是 9R9W：单靠 9 份 2PRF_ERW 复制支撑 9 路并发读已达 519.0k µm²（同 Bank 9 路并发写还需分 Bank/LVT，故 9× 2PRF 已是多口 SRAM 乐观下界），FF 与端口可行 SRAM 的真实差距收窄至 ~2.03×；分档 PR 估算=4.15 mm²（Data SRAM/0.70 + Logic&FF/0.55）。"
         },
         {
           "group": "throughput",
-          "title": "存储子系统带宽与容量参考",
-          "formula": "Data SRAM 64×1024×138b + Scale 8×1024×32b",
-          "inputs": "Data SRAM=1,024 KiB, Scale FF 阈值=5.0×",
-          "result": "实测 18.3× 触发 ARCH_MISMATCH 交叉验证",
-          "explain": "用作校准整个 PPA Roofline 存储密度模型可信度的教科书级对照样本。"
+          "title": "存储子系统端口约束与容量参考",
+          "formula": "Data SRAM 64×1024×138b + Scale 8×1024×32b（9R9W）",
+          "inputs": "Data SRAM=1,024 KiB, Scale 端口=9R9W, 失配阈值=5.0×",
+          "result": "端口可行倍率 2.03×（1RW 理想对照 18.3×）",
+          "explain": "说明多口需求会显著抬升 SRAM 物理底线：若要从 FF 迁回 SRAM 获得大面积收益，必须先通过架构分 Bank/调度压低并发端口数。"
         },
         {
           "group": "timing",
@@ -1056,9 +1111,9 @@
           "group": "guardrail",
           "title": "四档防作弊护栏判定",
           "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
-          "inputs": "η_arch=65.5%, η_RTL=90.8%, η_total=59.5%",
-          "result": "ARCH_MISMATCH（架构/存储介质错配）",
-          "explain": "FF storage array exceeds SRAM physical floor by 18.3x (>= 5.0x threshold; replace FF array with SRAM)"
+          "inputs": "η_arch=85.5%, η_RTL=90.8%, η_total=77.5%",
+          "result": "PASS（合法通过）",
+          "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=90.7%, eta_arch=85.4%)"
         }
       ]
     }
@@ -1095,7 +1150,13 @@
             "min_payload_kib": 57.0,
             "cfg_payload_kib": 64.0,
             "a_arch_min_depth_um2": 662799.52,
-            "ctrl_ff_um2": 48500.0
+            "ctrl_ff_um2": 48500.0,
+            "a_fp_tiered_um2": 1413454.55,
+            "fp_sram_util": 0.7,
+            "fp_logic_util": 0.55,
+            "fp_sram_part_um2": 0.0,
+            "fp_logic_part_um2": 1413454.55,
+            "sram_geometry": "regular"
           }
         },
         "throughput": {
@@ -1222,8 +1283,8 @@
             "title": "Payload 存储介质与四层面积",
             "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
             "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
-            "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%)",
-            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+            "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
           {
             "group": "throughput",
@@ -1293,7 +1354,13 @@
             "min_payload_kib": 57.0,
             "cfg_payload_kib": 56.0,
             "a_arch_min_depth_um2": 662799.52,
-            "ctrl_ff_um2": 48500.0
+            "ctrl_ff_um2": 48500.0,
+            "a_fp_tiered_um2": 833938.18,
+            "fp_sram_util": 0.7,
+            "fp_logic_util": 0.55,
+            "fp_sram_part_um2": 0.0,
+            "fp_logic_part_um2": 833938.18,
+            "sram_geometry": "regular"
           }
         },
         "throughput": {
@@ -1422,8 +1489,8 @@
             "title": "Payload 存储介质与四层面积",
             "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
             "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
-            "result": "A_phys=246.2k µm², A_arch=654.0k µm², A_DC=458.7k µm² (η_RTL=142.6%)",
-            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+            "result": "A_phys=246.2k µm², A_arch=654.0k µm², A_DC=458.7k µm² (η_RTL=142.6%, 分档PR=833.9k µm²)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
           {
             "group": "throughput",
@@ -1508,7 +1575,13 @@
             "a_comb_contention_arch_um2": 16530.0,
             "same_cycle_contention": true,
             "a_comb_phys_um2": 18989.2,
-            "a_comb_arch_um2": 42630.0
+            "a_comb_arch_um2": 42630.0,
+            "a_fp_tiered_um2": 214727.27,
+            "fp_sram_util": 0.7,
+            "fp_logic_util": 0.55,
+            "fp_sram_part_um2": 0.0,
+            "fp_logic_part_um2": 214727.27,
+            "sram_geometry": "regular"
           }
         },
         "throughput": {
@@ -1608,11 +1681,11 @@
           },
           {
             "group": "area",
-            "title": "四层面积汇总与效率 η",
-            "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
-            "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=118.1k µm², A_FP=179.5k µm²",
-            "result": "η_RTL=49.0%, η_total=28.9%",
-            "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。"
+            "title": "四层面积汇总、分档 PR 估算与效率 η",
+            "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；A_FP,tiered = A_SRAM/u_sram + A_logic/0.55",
+            "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=118.1k µm², A_FP=179.5k µm², 分档PR=214.7k µm²",
+            "result": "η_RTL=49.0%, η_total=28.9%（纯逻辑按 0.55 利用率 PR 估算 214.7k µm²）",
+            "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余；纯标准单元按 0.55 利用率折算后端 PR 占地。"
           },
           {
             "group": "throughput",
@@ -1683,7 +1756,13 @@
             "a_comb_contention_arch_um2": 16530.0,
             "same_cycle_contention": true,
             "a_comb_phys_um2": 18989.2,
-            "a_comb_arch_um2": 42630.0
+            "a_comb_arch_um2": 42630.0,
+            "a_fp_tiered_um2": 128836.36,
+            "fp_sram_util": 0.7,
+            "fp_logic_util": 0.55,
+            "fp_sram_part_um2": 0.0,
+            "fp_logic_part_um2": 128836.36,
+            "sram_geometry": "regular"
           }
         },
         "throughput": {
@@ -1783,11 +1862,11 @@
           },
           {
             "group": "area",
-            "title": "四层面积汇总与效率 η",
-            "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
-            "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=70.9k µm², A_FP=107.7k µm²",
-            "result": "η_RTL=81.6%, η_total=48.2%",
-            "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。"
+            "title": "四层面积汇总、分档 PR 估算与效率 η",
+            "formula": "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；A_FP,tiered = A_SRAM/u_sram + A_logic/0.55",
+            "inputs": "A_phys=34.2k µm², A_arch=57.8k µm², A_DC=70.9k µm², A_FP=107.7k µm², 分档PR=128.8k µm²",
+            "result": "η_RTL=81.6%, η_total=48.2%（纯逻辑按 0.55 利用率 PR 估算 128.8k µm²）",
+            "explain": "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余；纯标准单元按 0.55 利用率折算后端 PR 占地。"
           },
           {
             "group": "throughput",
@@ -1871,7 +1950,13 @@
             "min_payload_kib": 57.0,
             "cfg_payload_kib": 64.0,
             "a_arch_min_depth_um2": 662799.52,
-            "ctrl_ff_um2": 48500.0
+            "ctrl_ff_um2": 48500.0,
+            "a_fp_tiered_um2": 1413454.55,
+            "fp_sram_util": 0.7,
+            "fp_logic_util": 0.55,
+            "fp_sram_part_um2": 0.0,
+            "fp_logic_part_um2": 1413454.55,
+            "sram_geometry": "regular"
           }
         },
         "throughput": {
@@ -1998,8 +2083,8 @@
             "title": "Payload 存储介质与四层面积",
             "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
             "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
-            "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%)",
-            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+            "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
           {
             "group": "throughput",
@@ -2069,7 +2154,13 @@
             "min_payload_kib": 57.0,
             "cfg_payload_kib": 65.0,
             "a_arch_min_depth_um2": 261227.68,
-            "ctrl_ff_um2": 48500.0
+            "ctrl_ff_um2": 48500.0,
+            "a_fp_tiered_um2": 490722.49,
+            "fp_sram_util": 0.7,
+            "fp_logic_util": 0.55,
+            "fp_sram_part_um2": 167350.86,
+            "fp_logic_part_um2": 323371.64,
+            "sram_geometry": "regular"
           }
         },
         "throughput": {
@@ -2195,8 +2286,8 @@
             "title": "Payload 存储介质与四层面积",
             "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
             "inputs": "介质=sram (0.22 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
-            "result": "A_phys=246.2k µm², A_arch=275.6k µm², A_DC=295.0k µm² (η_RTL=93.4%)",
-            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。"
+            "result": "A_phys=246.2k µm², A_arch=275.6k µm², A_DC=295.0k µm² (η_RTL=93.4%, 分档PR=490.7k µm²)",
+            "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
           {
             "group": "throughput",

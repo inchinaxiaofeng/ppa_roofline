@@ -238,7 +238,7 @@
                   <select id="sb-vt" class="input">
                     <option value="SVT">SVT (30 ps/级 · 85p 主力)</option>
                     <option value="LVT">LVT (24 ps/级 · +6% 面积)</option>
-                    <option value="ULVT">ULVT (20 ps/级 · 流程禁用参考)</option>
+                    <option value="ULVT">ULVT (20 ps/级 · 12-10 周会禁用参考)</option>
                   </select>
                 </div>
                 <div class="form-row">
@@ -248,6 +248,9 @@
                     <option value="true">开启 · 扣 300 ps → 700 ps (23.3L @ SVT)</option>
                   </select>
                 </div>
+              </div>
+              <div id="sb-ulvt-warning" class="ulvt-banner" hidden>
+                ⚠️ 12-10 周会已禁用 ULVT，此处仅作理论极限参考
               </div>
 
               <!-- Dynamic Module-Specific Invariant Controls -->
@@ -317,11 +320,13 @@
 
       <!-- ==================== TAB 5: 12nm TECH CONSTANTS ==================== -->
       <section id="tab-tech" class="tab-panel" role="tabpanel">
+        <div id="tech-policy-strip" class="policy-strip-card card"></div>
+
         <article class="card">
           <div class="card-header">
             <div>
               <h2>TSMC 12nm 校准工艺基元库 (Tech Library Constants)</h2>
-              <p class="card-desc">所有 4-Tier Roofline 下界、Floorplan 膨胀系数与时序角缩放均锚定于实测综合与 LEF 数据</p>
+              <p class="card-desc">所有 4-Tier Roofline 下界、分层 PR 利用率与时序角缩放均锚定于实测综合与 LEF 数据</p>
             </div>
             <input id="tech-search" type="search" class="input input-search" placeholder="筛选参数名 / 分类..." />
           </div>

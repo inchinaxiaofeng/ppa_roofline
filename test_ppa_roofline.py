@@ -110,14 +110,63 @@ class TestBachCoreCalibration(unittest.TestCase):
     def test_cmem_validation_reference(self) -> None:
         cm = self.by_id["Cmem"]
         self.assertTrue(cm.is_reference)
-        self.assertAlmostEqual(cm.area.a_phys_um2 / 1e6, 1.52, places=2)
+        bd = cm.area.breakdown
+        # Port-feasible 9R9W floor (9x 2PRF_ERW = 519.0k um2 -> A_phys = 1.98 mm2)
+        self.assertAlmostEqual(cm.area.a_phys_um2 / 1e6, 1.98, places=2)
+        self.assertAlmostEqual(bd["a_phys_1rw_unconstrained_um2"] / 1e6, 1.52, places=2)
         self.assertAlmostEqual(cm.area.a_arch_um2 / 1e6, 2.31, places=2)
         self.assertAlmostEqual(cm.area.a_dc_um2 / 1e6, 2.55, places=2)
-        self.assertAlmostEqual(cm.area.eta_arch, 0.655, places=2)
-        self.assertAlmostEqual(cm.area.eta_rtl, 0.907, places=2)
-        self.assertAlmostEqual(cm.area.eta_total, 0.595, places=2)
-        self.assertAlmostEqual(cm.area.breakdown["scale_ff_over_sram_ratio"], 18.27, places=1)
-        self.assertEqual(cm.guardrail.status, "ARCH_MISMATCH")
+        self.assertAlmostEqual(cm.area.eta_arch, 0.8545, places=3)
+        self.assertAlmostEqual(cm.area.eta_rtl, 0.9075, places=3)
+        self.assertAlmostEqual(cm.area.eta_total, 0.7754, places=3)
+        self.assertEqual(bd["scale_read_ports"], 9)
+        self.assertEqual(bd["scale_write_ports"], 9)
+        self.assertEqual(bd["scale_sram_port_type"], "2PRF_ERW")
+        self.assertEqual(bd["scale_multibank_replication"], 9)
+        self.assertAlmostEqual(bd["scale_sram_1rw_ideal_um2"] / 1e3, 57.67, places=1)
+        self.assertAlmostEqual(bd["scale_sram_multiport_um2"] / 1e3, 519.05, places=1)
+        self.assertAlmostEqual(bd["scale_ff_over_sram_1rw_ratio"], 18.27, places=1)
+        self.assertAlmostEqual(bd["scale_ff_over_sram_multiport_ratio"], 2.03, places=2)
+        self.assertEqual(cm.guardrail.status, "PASS")
+        self.assertTrue(any("9R9W" in w for w in cm.guardrail.warnings))
+
+        # Verify 1RW (replication=1) still flags ARCH_MISMATCH at 18.27x
+        cm_1rw_cfg = copy.deepcopy(self.cfg["modules"]["Cmem"])
+        cm_1rw_cfg["spec"]["scale_multibank_replication"] = 1
+        cm_1rw = pr.evaluate_module("Cmem", cm_1rw_cfg, self.cfg["tech_lib"])
+        self.assertAlmostEqual(cm_1rw.area.a_phys_um2 / 1e6, 1.52, places=2)
+        self.assertAlmostEqual(cm_1rw.area.breakdown["scale_ff_over_sram_multiport_ratio"], 18.27, places=1)
+        self.assertEqual(cm_1rw.guardrail.status, "ARCH_MISMATCH")
+
+    def test_tiered_fp_bound_and_pr_rules(self) -> None:
+        tech = self.cfg["tech_lib"]
+        self.assertEqual(tech["ulvt_policy"], "FORBIDDEN")
+        self.assertEqual(tech["fanout_buffer_tree_threshold"], 32)
+        self.assertAlmostEqual(tech["pr_util_sram_regular"], 0.70, places=4)
+        self.assertAlmostEqual(tech["pr_util_sram_strip"], 0.60, places=4)
+        self.assertAlmostEqual(tech["pr_util_logic_ff"], 0.55, places=4)
+
+        # Direct helper check on MU: 37.205 / 0.70 + 7.67 / 0.55 = 67.095 mm2 vs 70.56 mm2 real FP
+        mu = self.by_id["MU"]
+        mu_fp = pr.calc_tiered_fp_bound(mu.area.a_dc_um2, mu.area.a_sram_lef_um2, tech, sram_geometry="regular")
+        self.assertAlmostEqual(mu_fp["a_fp_tiered_um2"] / 1e6, 67.10, places=2)
+        self.assertAlmostEqual(mu_fp["fp_sram_part_um2"] / 1e6, 53.15, places=2)
+        self.assertAlmostEqual(mu_fp["fp_logic_part_um2"] / 1e6, 13.95, places=2)
+        self.assertEqual(mu.area.breakdown["a_fp_tiered_um2"], mu_fp["a_fp_tiered_um2"])
+        self.assertEqual(mu.area.a_fp_actual_um2, 70560000.0)
+
+        # Every module carries tiered FP fields with expected geometry
+        for mid, m in self.by_id.items():
+            bd = m.area.breakdown
+            for key in ("a_fp_tiered_um2", "fp_sram_util", "fp_logic_util", "fp_sram_part_um2", "fp_logic_part_um2"):
+                self.assertIn(key, bd, msg=f"{mid} missing {key}")
+            self.assertEqual(bd["fp_logic_util"], 0.55, msg=mid)
+            if mid in ("RVCore", "VU"):
+                self.assertEqual(bd["fp_sram_util"], 0.60, msg=mid)
+                self.assertEqual(bd["sram_geometry"], "strip", msg=mid)
+            else:
+                self.assertEqual(bd["fp_sram_util"], 0.70, msg=mid)
+                self.assertEqual(bd["sram_geometry"], "regular", msg=mid)
 
 
 class TestDTEBandwidthAndMURidge(unittest.TestCase):

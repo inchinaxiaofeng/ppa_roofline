@@ -175,6 +175,40 @@ def calc_fp_bound(
     return max(sram_bound, dc_bound)
 
 
+def calc_tiered_fp_bound(
+    a_dc_um2: float,
+    a_sram_lef_um2: float,
+    tech: Dict[str, Any],
+    sram_geometry: str = "regular",
+) -> Dict[str, Any]:
+    """Tiered backend PR floorplan estimate separating SRAM macro geometry and logic/FF utilization.
+
+    From 2026-12-22 backend PR rules:
+      - Regular SRAM macros: / 0.70 (1.43x)
+      - Shallow/wide strip SRAM macros (e.g., VU/RVCore small banks): / 0.60 (1.67x)
+      - Standard-cell logic + FF + buffer tree: / 0.55 (1.82x)
+    """
+    geom = "strip" if str(sram_geometry).lower() == "strip" else "regular"
+    sram_util = float(
+        tech.get("pr_util_sram_strip", 0.60)
+        if geom == "strip"
+        else tech.get("pr_util_sram_regular", 0.70)
+    )
+    logic_util = float(tech.get("pr_util_logic_ff", 0.55))
+    logic_area = max(0.0, a_dc_um2 - a_sram_lef_um2)
+    sram_fp = (a_sram_lef_um2 / sram_util) if (a_sram_lef_um2 > 0 and sram_util > 0) else 0.0
+    logic_fp = (logic_area / logic_util) if (logic_area > 0 and logic_util > 0) else 0.0
+    total_fp_tiered = sram_fp + logic_fp
+    return {
+        "a_fp_tiered_um2": round(total_fp_tiered, 2),
+        "fp_sram_util": round(sram_util, 4),
+        "fp_logic_util": round(logic_util, 4),
+        "fp_sram_part_um2": round(sram_fp, 2),
+        "fp_logic_part_um2": round(logic_fp, 2),
+        "sram_geometry": geom,
+    }
+
+
 def evaluate_dte_bandwidth(
     *,
     beat_bytes: float = 256.0,
@@ -722,6 +756,7 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
     a_dc = float(actuals["dc_area_um2"])
     a_sram_lef, _ = calc_sram_macros_summary(spec.get("sram_macros", []))
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "regular"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
@@ -748,6 +783,7 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
             "same_cycle_contention": same_cycle_cont,
             "a_comb_phys_um2": round(a_comb_phys, 2),
             "a_comb_arch_um2": round(a_comb_arch, 2),
+            **fp_tiered,
         },
     )
 
@@ -812,11 +848,11 @@ def evaluate_scheduler(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]
         ),
         _calc_step(
             "area",
-            "四层面积汇总与效率 η",
-            "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；η_RTL = A_arch / A_DC",
-            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)}, A_FP={fmt_area(a_fp_bound)}",
-            f"η_RTL={eta_rtl * 100:.1f}%, η_total={eta_total * 100:.1f}%",
-            "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余，属于高价值合法 RTL 优化对象。",
+            "四层面积汇总、分档 PR 估算与效率 η",
+            "A_phys = A_seq + A_comb,phys；A_arch = A_seq + A_comb,arch；A_FP,tiered = A_SRAM/u_sram + A_logic/0.55",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)}, A_FP={fmt_area(a_fp_bound)}, 分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])}",
+            f"η_RTL={eta_rtl * 100:.1f}%, η_total={eta_total * 100:.1f}%（纯逻辑按 0.55 利用率 PR 估算 {fmt_area(fp_tiered['a_fp_tiered_um2'])}）",
+            "计入同拍竞争后，85p 实测 118.1k µm² 仍有 >2× 组合冗余；纯标准单元按 0.55 利用率折算后端 PR 占地。",
         ),
         _calc_step(
             "throughput",
@@ -905,6 +941,7 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
     if storage_type == "sram" and a_sram_lef == 0.0:
         a_sram_lef = cfg_payload_bits * a_sram_pbuf
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "regular"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
@@ -930,6 +967,7 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
             "cfg_payload_kib": round(cfg_payload_bits / 8192.0, 2),
             "a_arch_min_depth_um2": round(a_arch_min_depth, 2),
             "ctrl_ff_um2": round(ctrl_ff_um2, 2),
+            **fp_tiered,
         },
     )
 
@@ -1059,8 +1097,8 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
             "Payload 存储介质与四层面积",
             "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
             f"介质={storage_type} ({a_payload_arch_density:.2f} µm²/b), Ctrl={fmt_area(ctrl_ff_um2)}, Xbar={fmt_area(xbar_arch_um2)}",
-            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%)",
-            "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）。",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%, 分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])})",
+            "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。",
         ),
         _calc_step(
             "throughput",
@@ -1103,6 +1141,7 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
     a_arch = a_sram_lef + float(spec["logic_arch_um2"])
     a_dc = float(actuals["dc_area_um2"])
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "strip"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
@@ -1124,6 +1163,7 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
             "a_sram_phys_um2": round(a_sram_phys, 2),
             "a_sram_lef_um2": round(a_sram_lef, 2),
             "all_instances_dc_um2": round(a_dc * int(cfg.get("instance_count", 1)), 2),
+            **fp_tiered,
         },
     )
 
@@ -1185,8 +1225,8 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
             "标量核逻辑 + SRAM 四层总面积",
             "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k",
             f"单核 DC={fmt_area(a_dc)}（3 核合计 {fmt_area(a_dc * int(cfg.get('instance_count', 1)))}）",
-            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, η_RTL={eta_rtl * 100:.1f}%",
-            "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐。",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, η_RTL={eta_rtl * 100:.1f}%（分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])}, strip SRAM/0.60 + 逻辑/0.55）",
+            "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐；小宏按 strip 0.60 利用率折算 PR。",
         ),
         _calc_step(
             "throughput",
@@ -1240,6 +1280,7 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
     a_arch = a_sram_lef + dp_arch
     a_dc = float(actuals["dc_area_um2"])
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "strip"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
@@ -1264,6 +1305,7 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
             "datapath_ctrl_phys_um2": round(dp_phys, 2),
             "datapath_ctrl_arch_um2": round(dp_arch, 2),
             "eta_rtl_9t_tight": round(eta_rtl_9t, 4) if eta_rtl_9t is not None else None,
+            **fp_tiered,
         },
     )
 
@@ -1326,8 +1368,8 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
             "5 条向量算子流水线 + 格式控制",
             "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt",
             f"VALU {spec['valu_phys_um2_per_lane']:.0f}/{spec['valu_arch_um2_per_lane']:.0f}, VSFU {spec['vsfu_phys_um2_per_lane']:.0f}/{spec['vsfu_arch_um2_per_lane']:.0f}, 控制 {fmt_area(spec['ctrl_fmt_phys_um2'])}/{fmt_area(spec['ctrl_fmt_arch_um2'])}",
-            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, 6T DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%)",
-            "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%。",
+            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, 6T DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%, 分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])})",
+            "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%；36 颗窄条宏按 strip 0.60 + 逻辑 0.55 折算 PR。",
         ),
         _calc_step(
             "throughput",
@@ -1379,6 +1421,7 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
 
     sram_fill_max = spec.get("lane4x_sram_fill_max", tech.get("sram_lef_fill_max", 0.53))
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech, sram_fill_override=sram_fill_max)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "regular"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
@@ -1410,6 +1453,7 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
             "eta_logic_arch": round(eta_logic_arch, 4),
             "eta_logic_rtl": round(eta_logic_rtl, 4),
             "eta_logic_total": round(eta_logic_total, 4),
+            **fp_tiered,
         },
     )
 
@@ -1482,11 +1526,11 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
     calcs: List[Dict[str, str]] = [
         _calc_step(
             "area",
-            "36 MiB Mmem SRAM LEF 与后端宏填充墙",
-            "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)",
-            f"SRAM LEF={fmt_area(a_sram_lef)}（物理极限 {fmt_area(a_sram_phys)}, η_sram={eta_sram_phys * 100:.1f}%），填充率上限 ρ_max={float(sram_fill_max) * 100:.2f}%",
-            f"A_FP,bound = {fmt_area(a_fp_bound)}（8.4×8.4 mm）",
-            "36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地。",
+            "36 MiB Mmem SRAM LEF、后端宏填充墙与分档 PR 对照",
+            "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)；A_FP,tiered = A_sram/0.70 + A_logic/0.55",
+            f"SRAM LEF={fmt_area(a_sram_lef)}（物理极限 {fmt_area(a_sram_phys)}, η_sram={eta_sram_phys * 100:.1f}%），填充率上限 ρ_max={float(sram_fill_max) * 100:.2f}%；分档PR: {fmt_area(a_sram_lef)}/0.70 + {fmt_area(a_logic_dc)}/0.55",
+            f"A_FP,bound = {fmt_area(a_fp_bound)}（8.4×8.4 mm） | 分档 PR = {fmt_area(fp_tiered['a_fp_tiered_um2'])}（与 Jeffrey 70.56 mm² 实测吻合度 ~95.1%）",
+            "36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地；按 12-22 后端分档规则（大宏 /0.70 + 逻辑 /0.55）估算得 67.10 mm²，与 70.56 mm² 真实 Floorplan 高度吻合。",
         ),
         _calc_step(
             "area",
@@ -1533,28 +1577,41 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
     a_sram_lef, sram_bits = calc_sram_macros_summary(spec.get("sram_macros", []))
     a_sram_phys = sram_bits * float(tech["a_sram_med"])
 
-    ff_phys_total = 0.0
+    scale_read_ports = int(spec.get("scale_read_ports", 1))
+    scale_write_ports = int(spec.get("scale_write_ports", 1))
+    scale_sram_port_type = str(spec.get("scale_sram_port_type", "1RW"))
+    scale_multibank_replication = max(1, int(spec.get("scale_multibank_replication", 1)))
+
+    ff_phys_1rw_total = 0.0
+    ff_phys_multiport_total = 0.0
     ff_arch_total = 0.0
     ff_actual_total = 0.0
-    max_ff_over_sram = 1.0
+    max_ff_over_sram_1rw = 1.0
+    max_ff_over_sram_multiport = 1.0
     for arr in spec.get("ff_arrays", []):
         bits = int(arr["count"]) * int(arr["depth"]) * int(arr["width_data"])
-        p_um2 = bits * float(arr.get("phys_sram_density", tech.get("a_sram_dte_pbuf", 0.220)))
+        p_1rw_um2 = bits * float(arr.get("phys_sram_density", tech.get("a_sram_dte_pbuf", 0.220)))
+        p_multi_um2 = p_1rw_um2 * scale_multibank_replication
         a_um2 = bits * float(arr.get("arch_ff_density", tech.get("a_ff1024_arch", 3.26)))
         act_um2 = bits * float(arr.get("actual_ff_density", tech.get("a_ff1024_array", 4.02)))
-        ff_phys_total += p_um2
+        ff_phys_1rw_total += p_1rw_um2
+        ff_phys_multiport_total += p_multi_um2
         ff_arch_total += a_um2
         ff_actual_total += act_um2
-        if p_um2 > 0:
-            max_ff_over_sram = max(max_ff_over_sram, act_um2 / p_um2)
+        if p_1rw_um2 > 0:
+            max_ff_over_sram_1rw = max(max_ff_over_sram_1rw, act_um2 / p_1rw_um2)
+        if p_multi_um2 > 0:
+            max_ff_over_sram_multiport = max(max_ff_over_sram_multiport, act_um2 / p_multi_um2)
 
     ctrl_phys = float(spec.get("ctrl_xbar_phys_um2", 0.0))
     ctrl_arch = float(spec.get("ctrl_xbar_arch_um2", ctrl_phys))
 
-    a_phys = a_sram_phys + ff_phys_total + ctrl_phys
+    a_phys_1rw_unconstrained = a_sram_phys + ff_phys_1rw_total + ctrl_phys
+    a_phys = a_sram_phys + ff_phys_multiport_total + ctrl_phys
     a_arch = a_sram_lef + ff_arch_total + ctrl_arch
     a_dc = float(actuals["dc_area_um2"])
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "regular"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
@@ -1572,21 +1629,40 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
         eta_total=round(eta_total, 4),
         breakdown={
             "data_sram_lef_um2": round(a_sram_lef, 2),
-            "scale_sram_phys_um2": round(ff_phys_total, 2),
+            "scale_read_ports": scale_read_ports,
+            "scale_write_ports": scale_write_ports,
+            "scale_sram_port_type": scale_sram_port_type,
+            "scale_multibank_replication": scale_multibank_replication,
+            "scale_sram_1rw_ideal_um2": round(ff_phys_1rw_total, 2),
+            "scale_sram_multiport_um2": round(ff_phys_multiport_total, 2),
+            "scale_sram_phys_um2": round(ff_phys_multiport_total, 2),
+            "a_phys_1rw_unconstrained_um2": round(a_phys_1rw_unconstrained, 2),
             "scale_ff_arch_um2": round(ff_arch_total, 2),
             "scale_ff_actual_um2": round(ff_actual_total, 2),
-            "scale_ff_over_sram_ratio": round(max_ff_over_sram, 2),
+            "scale_ff_over_sram_1rw_ratio": round(max_ff_over_sram_1rw, 2),
+            "scale_ff_over_sram_multiport_ratio": round(max_ff_over_sram_multiport, 2),
+            "scale_ff_over_sram_ratio": round(max_ff_over_sram_multiport, 2),
+            **fp_tiered,
         },
     )
 
     throughput = ThroughputResult(
         summary=(
-            f"Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array; "
-            f"FF scale array is {max_ff_over_sram:.1f}x SRAM physical floor."
+            f"Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array ({scale_read_ports}R{scale_write_ports}W); "
+            f"FF scale array is {max_ff_over_sram_multiport:.2f}x port-feasible {scale_multibank_replication}x {scale_sram_port_type} floor "
+            f"(vs {max_ff_over_sram_1rw:.1f}x naive 1RW)."
         ),
-        ceilings={"data_sram_kib": round(sram_bits / 8192.0, 2)},
-        active_bottleneck="ff_scale_array_medium_mismatch",
-        metrics={"scale_ff_over_sram_ratio": round(max_ff_over_sram, 2)},
+        ceilings={
+            "data_sram_kib": round(sram_bits / 8192.0, 2),
+            "scale_read_ports": scale_read_ports,
+            "scale_write_ports": scale_write_ports,
+        },
+        active_bottleneck="scale_array_multiport_vs_ff_tradeoff" if scale_multibank_replication > 1 else "ff_scale_array_medium_mismatch",
+        metrics={
+            "scale_ff_over_sram_1rw_ratio": round(max_ff_over_sram_1rw, 2),
+            "scale_ff_over_sram_multiport_ratio": round(max_ff_over_sram_multiport, 2),
+            "scale_ff_over_sram_ratio": round(max_ff_over_sram_multiport, 2),
+        },
     )
 
     timing = evaluate_timing(actuals, tech, module_id, cfg=cfg, area=area)
@@ -1594,10 +1670,16 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
     arch_reasons: List[str] = []
     warnings: List[str] = []
     max_ratio = float(guard.get("max_ff_over_sram_ratio", 5.0))
-    if max_ff_over_sram >= max_ratio:
+    if max_ff_over_sram_multiport >= max_ratio:
         arch_reasons.append(
-            f"FF storage array exceeds SRAM physical floor by {max_ff_over_sram:.1f}x "
+            f"FF storage array exceeds port-feasible SRAM physical floor by {max_ff_over_sram_multiport:.2f}x "
             f"(>= {max_ratio:.1f}x threshold; replace FF array with SRAM)"
+        )
+    elif max_ff_over_sram_1rw >= max_ratio:
+        warnings.append(
+            f"Scale array requires {scale_read_ports}R{scale_write_ports}W ({scale_multibank_replication}x {scale_sram_port_type} "
+            f"optimistic floor={fmt_area(ff_phys_multiport_total)}), narrowing FF-vs-SRAM gap from {max_ff_over_sram_1rw:.1f}x (unfair 1RW) "
+            f"to {max_ff_over_sram_multiport:.2f}x; port/banking reduction is prerequisite before FF->SRAM swap"
         )
     if timing.bottleneck_flags:
         warnings.extend(timing.bottleneck_flags)
@@ -1613,19 +1695,23 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
     calcs: List[Dict[str, str]] = [
         _calc_step(
             "area",
-            "1 MiB Data SRAM vs 32 KiB Scale FF 介质失配",
-            "膨胀倍数 = Scale_FF 实测面积 (4.02 µm²/b) / SRAM 物理下界 (0.22 µm²/b)",
-            f"Data SRAM={fmt_area(a_sram_lef)} (1 MiB) vs Scale FF={fmt_area(ff_actual_total)} (32 KiB) vs SRAM底线={fmt_area(ff_phys_total)}",
-            f"Scale FF 膨胀 {max_ff_over_sram:.1f}×（几乎等于 32 倍容量的 Data SRAM！）",
-            "1024 深阵列强行用 FF 会触发巨大的译码与多路选择树，换成紧凑 SRAM 可立省 ~1.00 mm²。",
+            f"1 MiB Data SRAM vs 32 KiB Scale FF（{scale_read_ports}R{scale_write_ports}W 多口约束修正）",
+            "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；膨胀倍数 = Scale_FF / 端口可行下界",
+            f"Data SRAM={fmt_area(a_sram_lef)} (1 MiB) | Scale FF={fmt_area(ff_actual_total)} (32 KiB) | "
+            f"1RW 理想={fmt_area(ff_phys_1rw_total)} ({max_ff_over_sram_1rw:.1f}×) | "
+            f"{scale_multibank_replication}× {scale_sram_port_type} 端口可行={fmt_area(ff_phys_multiport_total)} ({max_ff_over_sram_multiport:.2f}×)",
+            f"端口可行 A_phys={fmt_area(a_phys)} (η_total={eta_total * 100:.1f}%, η_arch={eta_arch * 100:.1f}%)；忽略端口 1RW 下界={fmt_area(a_phys_1rw_unconstrained)}",
+            f"不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 {max_ff_over_sram_1rw:.1f}×，但实际需求是 {scale_read_ports}R{scale_write_ports}W："
+            f"单靠 {scale_multibank_replication} 份 {scale_sram_port_type} 复制支撑 9 路并发读已达 {fmt_area(ff_phys_multiport_total)}（同 Bank 9 路并发写还需分 Bank/LVT，故 9× 2PRF 已是多口 SRAM 乐观下界），"
+            f"FF 与端口可行 SRAM 的真实差距收窄至 ~{max_ff_over_sram_multiport:.2f}×；分档 PR 估算={fmt_area(fp_tiered['a_fp_tiered_um2'])}（Data SRAM/0.70 + Logic&FF/0.55）。",
         ),
         _calc_step(
             "throughput",
-            "存储子系统带宽与容量参考",
-            "Data SRAM 64×1024×138b + Scale 8×1024×32b",
-            f"Data SRAM={sram_bits // 8192:,} KiB, Scale FF 阈值={max_ratio:.1f}×",
-            f"实测 {max_ff_over_sram:.1f}× 触发 ARCH_MISMATCH 交叉验证",
-            "用作校准整个 PPA Roofline 存储密度模型可信度的教科书级对照样本。",
+            "存储子系统端口约束与容量参考",
+            f"Data SRAM 64×1024×138b + Scale 8×1024×32b（{scale_read_ports}R{scale_write_ports}W）",
+            f"Data SRAM={sram_bits // 8192:,} KiB, Scale 端口={scale_read_ports}R{scale_write_ports}W, 失配阈值={max_ratio:.1f}×",
+            f"端口可行倍率 {max_ff_over_sram_multiport:.2f}×（1RW 理想对照 {max_ff_over_sram_1rw:.1f}×）",
+            "说明多口需求会显著抬升 SRAM 物理底线：若要从 FF 迁回 SRAM 获得大面积收益，必须先通过架构分 Bank/调度压低并发端口数。",
         ),
     ]
     _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
@@ -1672,6 +1758,7 @@ def evaluate_generic(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) 
     a_arch = a_sram_lef + ff_bits * ff_density_arch + comb_arch + dp_arch
     a_dc = float(actuals["dc_area_um2"])
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
+    fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "regular"))
 
     eta_arch = a_phys / a_arch if a_arch > 0 else 1.0
     eta_rtl = a_arch / a_dc if a_dc > 0 else 0.0
@@ -1694,6 +1781,7 @@ def evaluate_generic(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) 
             "a_sram_lef_um2": round(a_sram_lef, 2),
             "datapath_phys_um2": round(dp_phys, 2),
             "datapath_arch_um2": round(dp_arch, 2),
+            **fp_tiered,
         },
     )
 
@@ -1968,11 +2056,13 @@ def render_markdown(
             f"- **Guardrail**: `{m.guardrail.status}` (`legal={m.guardrail.is_legal}`) — "
             + "; ".join(m.guardrail.reasons)
         )
+        fp_tiered_val = m.area.breakdown.get("a_fp_tiered_um2")
+        fp_tiered_str = f", $A_{{\\text{{FP,tiered}}}}$ = {fmt_area(fp_tiered_val)}" if fp_tiered_val is not None else ""
         lines.append(
             f"- **Area Roofline**: $A_{{\\text{{phys}}}}$ = {fmt_area(m.area.a_phys_um2)}, "
             f"$A_{{\\text{{arch}}}}$ = {fmt_area(m.area.a_arch_um2)}, "
             f"$A_{{\\text{{DC}}}}$ = {fmt_area(m.area.a_dc_um2)}, "
-            f"$A_{{\\text{{FP,bound}}}}$ = {fmt_area(m.area.a_fp_bound_um2)} "
+            f"$A_{{\\text{{FP,bound}}}}$ = {fmt_area(m.area.a_fp_bound_um2)}{fp_tiered_str} "
             f"($\\eta_{{\\text{{arch}}}}$ = {fmt_pct(m.area.eta_arch)}, "
             f"$\\eta_{{\\text{{RTL}}}}$ = {fmt_pct(m.area.eta_rtl)}, "
             f"$\\eta_{{\\text{{total}}}}$ = {fmt_pct(m.area.eta_total)})"

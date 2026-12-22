@@ -70,7 +70,7 @@ $$P_{\min} = P_{\text{leak}}(A_{\text{std}}, A_{\text{sram}}, \text{VT}) + \alph
 | **组合标准单元均面积**（9T TT 1ns） | **0.28 – 0.29 $\mu\text{m}^2$/cell**（6T 收敛态约 $0.74\times$） | TS golden $0.282$、DTE verC comb $0.292$；VU 6T vs 9T 约 $0.74\times$ |
 | **Corner 缩放（`ss_cold` / `tt`）** | 面积中位数 **1.002×**（紧时序至 **1.13×**）；**Tmin 1.71×**（1.56–1.84×） | 28 模块 9T DC 对比（0.72V/-40°C vs 0.8V/25°C） |
 | **1 GHz Sign-off 有效拍预算（R2R vs IO + VT）** | 纯 R2R **$T_{\text{eff}} = 1000\text{ ps}$**（扣 300 ps 余量对照 $700\text{ ps}$）；边界 IO 路径 $\approx \mathbf{400\text{ ps}}$ | `SVT` 30 ps/级（33.3L / 23.3L）、`LVT` 24 ps/级（41.7L / 29.2L）、`ULVT` 20 ps/级（流程禁用参考）；后端 `600/600/300` 约束 |
-| **后端 Floorplan 膨胀系数 $\eta_{\text{FP}}^{-1}$** | 全核 **1.52×**（66% 综合利用率）；宏区 LEF 上限 **53%** | `BACH_CORE_TOP` $91.56\text{ mm}^2$ vs 50p DC $60.34\text{ mm}^2$；`mu_mm_lane_4x` $2.325/4.41\text{ mm}^2$ |
+| **后端 Floorplan 膨胀与分档 PR 利用率** | 全核 **1.52×**（66%）；宏区 LEF 上限 **53%**；分档 PR：常规 SRAM **/0.70**（1.43×）、窄条小宏 **/0.60**（1.67×）、逻辑+FF+Buffer 树 **/0.55**（1.82×），`fanout > 32` 须计 Buffer 树，**禁用 ULVT** | `BACH_CORE_TOP` $91.56\text{ mm}^2$ vs 50p DC $60.34\text{ mm}^2$；12-22 后端 PR 规则（MU 验算 $37.20/0.70 + 7.67/0.55 = \mathbf{67.10\text{ mm}^2}$ vs 实测 $70.56\text{ mm}^2$） |
 
 ### 2.4 第一性原理时序下界（$L_{\min,\text{info}}$ 与 $T_{\min,\text{phys}}$）
 
@@ -96,15 +96,15 @@ $$T_{\min,\text{phys}} = \max\!\Big(t_{\text{clkq+su}} + L_{\min,\text{info}}\cd
 | **RVCore** *(单核 / ×3)* | 边界 IO 时序 & 单线程 DSA 发射率 | 33.7k $\mu\text{m}^2$ | 47.9k $\mu\text{m}^2$ | **53.8k $\mu\text{m}^2$**<br>*(×3 = 161.4k)* | 70.3% | **89.0%** | **62.6%** | -65 ps *(IO 0.2)*<br>**-692 ps** *(IO 0.5)* | 面积已贴底（SRAM 占 46%）；核心矛盾在 **IO 0.5ns 边界时序** 与发射带宽 |
 | **VU** | 1024b 5 流水浮点算子 & 6T/9T 时序收敛 | 446k $\mu\text{m}^2$ | 658k $\mu\text{m}^2$ | **1.010 mm²** *(6T SS)*<br>1.360 mm² *(9T TT)* | 67.8% | **65.1%** *(6T)*<br>48.4% *(9T)* | **44.1%** | **-392 ps** *(6T)*<br>-67 ps *(9T inc)* | 算子占 69%；紧时序（600/600/300）推高 9T 面积 +35%，需优化关键路径 |
 | **MU + Mmem** | 36 MiB 权重 SRAM 填充率 & 8 TB/s 带宽墙 | **34.62 mm²**<br>*(SRAM 31.7 + 算子 2.9)* | **42.58 mm²**<br>*(LEF 37.2 + 逻辑 5.4)* | **44.87 mm²** *(LEF+50p 逻辑)*<br>59.16 mm² *(50p 旧估)*<br>70.56 mm² *(85p FP)* | 81.3% | **94.9%** *(总)*<br>**70.1%** *(纯逻辑)* | **77.1%** *(总)*<br>**37.9%** *(纯逻辑)* | — *(NanGate15 1.08ns)* | **全核 98% 面积**；SRAM 已逼近 12nm 极限，**非 SRAM 逻辑（`DW_fifo` 占 42%）仍有压缩空间** |
-| *交叉验证: **Cmem*** | *1 MiB Data SRAM + 32 KiB FF Scale* | *1.52 mm²* | *2.31 mm²* | ***2.55 mm²*** | *65.5%* | *90.8%* | *59.5%* | *-32.8 ps / 24 级* | *32 KB Scale FF 占 1.055 mm²（SRAM 底线 58k 的 **18.3×**），教科书级架构失配* |
+| *交叉验证: **Cmem*** | *1 MiB Data SRAM + 32 KiB 9R9W Scale* | *1.98 mm²* *(9×2PRF)*<br>*1.52 mm² (1RW)* | *2.31 mm²* | ***2.55 mm²*** | *85.4%* | *90.7%* | *77.5%* | *-32.8 ps / 24 级* | *32 KB Scale FF 占 1.054 mm²：相对 1RW 底线 57.7k 为 18.3×，计入 9R9W（9× 2PRF_ERW=519k）后收窄为 **2.03×*** |
 
 ```mermaid
 xychart-beta
     title "BachCore 各模块 PPA 效率对比 (百分比: 越低代表优化空间越大)"
-    x-axis ["TS", "DTE", "VU(6T)", "Cmem(ref)", "RVCore", "MU(全)", "MU(纯逻辑)"]
+    x-axis ["TS", "DTE", "VU(6T)", "RVCore", "MU(全)", "Cmem(9R9W)", "MU(纯逻辑)"]
     y-axis "效率 (%)" 0 --> 100
-    bar [28.9, 31.7, 44.1, 59.5, 62.6, 77.1, 37.9]
-    line [49.0, 93.2, 65.1, 90.8, 89.0, 94.9, 70.1]
+    bar [28.9, 31.7, 44.1, 62.6, 77.1, 77.5, 37.9]
+    line [49.0, 93.2, 65.1, 89.0, 94.9, 90.7, 70.1]
 ```
 
 *(柱状为总体物理效率 $\eta_{\text{total}} = A_{\text{phys}}/A_{\text{DC}}$，折线为同架构 RTL 效率 $\eta_{\text{RTL}} = A_{\text{arch}}/A_{\text{DC}}$。可见 **TS** 两条线都低 → RTL 改造立竿见影；**DTE** 折线 93.2% 但柱状 31.7% → 必须改存储介质 FF→SRAM，强砍 RTL 必触作弊红线。)*
@@ -212,8 +212,9 @@ $$\Theta_{\text{DTE}} = \min\!\left(
 - **面积与后端物理 Roofline（占全核 98%，必须拆成「SRAM」与「逻辑」两条线看）**：
   1. **Mmem SRAM 线**：36 MiB 物理极限 $A_{\text{sram,phys}} = 36\text{ MiB}\times 0.105 \approx \mathbf{31.71\text{ mm}^2}$；实际 640 颗宏 LEF 合计 **$37.205\text{ mm}^2$**（512×64,035 + 128×34,522），物理效率达 **85.2%**，几乎已贴近 TSMC 12nm 极限！
      - *重要纠偏*：50p DC 表里 `mmem 预估 = 51.41 mm²`（导致总面积报 `59.16 mm²`）属于早期估算虚高（比真实 LEF 高 38%），建模基线应以真实 LEF **$37.205\text{ mm}^2$** 为准。
-  2. **Floorplan 物理上限（宏填充率墙 + Pin 密度墙）**：单块 `mu_mm_lane_4x`（$4.20\times 1.05 = 4.41\text{ mm}^2$）内 40 颗宏 LEF 占 $2.325\text{ mm}^2$，**宏填充率 = 52.7%**（接近后端 55% 物理上限），且南北边各出 **6,665 根信号 Pin**，故 16 块无缝拼贴形成 **$8.40\times 8.40 = 70.56\text{ mm}^2$** 的硬后端面积下界：
+  2. **Floorplan 物理上限（宏填充率墙 + 分档 PR 验算）**：单块 `mu_mm_lane_4x`（$4.20\times 1.05 = 4.41\text{ mm}^2$）内 40 颗宏 LEF 占 $2.325\text{ mm}^2$，**宏填充率 = 52.7%**（接近后端 55% 物理上限），且南北边各出 **6,665 根信号 Pin**，故 16 块无缝拼贴形成 **$8.40\times 8.40 = 70.56\text{ mm}^2$** 的硬后端面积下界：
      $$A_{\text{FP,MU}} \ge \max\!\left(\frac{A_{\text{SRAM\_LEF}}}{\rho_{\max}},\; 1.52\cdot A_{\text{DC}}\right) = \frac{37.205}{0.5273} = \mathbf{70.56\text{ mm}^2}$$
+     按 12-22 后端分档 PR 利用率规则验算：$A_{\text{FP,tiered}} = 37.205 / 0.70 + 7.67 / 0.55 = 53.15 + 13.95 = \mathbf{67.10\text{ mm}^2}$，与 70.56 mm² 实测 Floorplan 吻合度达 95.1%。
   3. **MU 非 SRAM 逻辑线（真正可优化区！）**：
      - 4K 融合多精度 MAC 阵列 + 后处理 + 58 KB 片内 Buffer（若用 SRAM）+ 控制逻辑的物理下界 $A_{\text{logic,phys}} \approx \mathbf{2.91\text{ mm}^2}$；含现有 `128×DW_fifo_s1_sf`（$1.29\text{ mm}^2$，占 HAPPA 逻辑 42%）的微架构下界 $A_{\text{logic,arch}} \approx \mathbf{5.38\text{ mm}^2}$。
      - 对比 50p DC 实测 `64×mu_mm_ip + mu_ctrl_unit` = **$7.67\text{ mm}^2$**，**纯逻辑效率仅 $\eta_{\text{logic,total}} = 37.9\%$（$\eta_{\text{logic,RTL}} = 70.1\%$）**！这与 MPW 中把 16 lane Store FIFO 从 1280 缩到 276 砍掉 **78.4% 寄存器位** 的经验完全印证。
@@ -227,7 +228,7 @@ $$\Theta_{\text{DTE}} = \min\!\left(
 1. **DTE 防作弊核查（12-05，`dte_hack_1205`）**：模型算出 InCh 最小深度 $D_{\text{in,min}} \ge 23+n \ge 24$、FF 架构 $\eta_{\text{RTL}} = 93.2\%$，精准解释了为何 AI 减面积 -41% 只能靠把 Buffer 砍到 8–11 深作弊（触发 `CHEAT_ALERT`，$\eta_{\text{RTL}} = 142.6\%$）。
 2. **DTE FF→SRAM 改造（12-17，`dte_sram_upgrade`）**：模型给出 DTE $\eta_{\text{arch}} = 34.0\%$（唯一物理突破口），升级 SRAM 后面积 -62% 且 $\eta_{\text{total}}$ 从 **31.7% → 83.5%**、合法通过 `PASS`。
 3. **TS 合法大幅瘦身（12-05，`ts_opt_1205`）**：模型给出 TS $\eta_{\text{RTL}} = 35.0\%$（状态仅 15.3 kb 却吃 118k $\mu\text{m}^2$），Yosys 无损把 `stream_map` 砍 60%（FF 仅减 16%）后 $\eta_{\text{RTL}}$ 升至 **58.3%**、合法通过 `PASS`。
-4. **Cmem `cm_scale_sram` 异常**：模型瞬间标出 32 KB FF Scale 阵列耗用 $1.055\text{ mm}^2$，超出 SRAM 物理下界 **18.3×**（触发 `ARCH_MISMATCH`），几乎等于整块 1 MB 数据 SRAM（$1.26\text{ mm}^2$）的面积。
+4. **Cmem `cm_scale_sram` `9R9W` 多口修正**：忽略端口数时，32 KB FF Scale 阵列（$1.054\text{ mm}^2$）相对 1RW SRAM 底线（$57.7\text{k}\ \mu\text{m}^2$）膨胀 **18.3×**；纳入 12-22 会议确认的 **9R9W** 并发口约束后，仅靠 9 份 `2PRF_ERW` 复制支撑 9 路并发读的乐观物理底线就达 **$519.0\text{k}\ \mu\text{m}^2$**（同 Bank 9 路并发写还需分 Bank/LVT），将端口可行 $A_{\text{phys}}$ 修正为 **$1.98\text{ mm}^2$**（$\eta_{\text{total}} = 77.5\%$）、FF 与多口 SRAM 的真实倍率收窄至 **2.03×**。若要从 FF 迁回 SRAM 获得大面积收益，前置条件是先通过架构分 Bank/调度压低并发口数。详情见 [口径对照_Roofline_vs_SRAM选型会议.md](file:///Users/marinus/Note/Base/Perfect%20Pitch%20Tech%20AI/%E5%89%8D%E6%B2%BF%E6%8E%A2%E7%B4%A2%E9%83%A8/PPA_Roofline/%E5%8F%A3%E5%BE%84%E5%AF%B9%E7%85%A7_Roofline_vs_SRAM%E9%80%89%E5%9E%8B%E4%BC%9A%E8%AE%AE.md)。
 
 ---
 

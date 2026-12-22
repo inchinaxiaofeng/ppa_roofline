@@ -7,7 +7,8 @@
     "HAPPA_对比DC_develop全模块_1206.md (TSMC 12nm 85p/50p DC & HAPPA)",
     "tt对ss_cold_DC对比_1207.md (28-module 9T corner scaling)",
     "tree-v3_HAPPA优化结果_hacking核查_1205.md (Dec 5 benchmark regression cases)",
-    "dte-bw/pysim & MAS_LATENCY_CHANGES.md & INCH_BUF_SIZE.md (181/184 RTL-verified DTE BW formulas)"
+    "dte-bw/pysim & MAS_LATENCY_CHANGES.md & INCH_BUF_SIZE.md (181/184 RTL-verified DTE BW formulas)",
+    "2026-12-22 sram选型及逻辑级数预估 (张书瑜 PR 分档利用率 /0.70 /0.60 /0.55, fanout>32, ULVT 禁用 & Cmem 9R9W 多口约束)"
   ],
   "tech_lib": {
     "process_node": "TSMC 12nm",
@@ -61,6 +62,11 @@
     },
     "fp_inflation": 1.52,
     "sram_lef_fill_max": 0.53,
+    "pr_util_sram_regular": 0.70,
+    "pr_util_sram_strip": 0.60,
+    "pr_util_logic_ff": 0.55,
+    "fanout_buffer_tree_threshold": 32,
+    "ulvt_policy": "FORBIDDEN",
     "dte_power_anchor_mw": 93.61
   },
   "modules": {
@@ -92,6 +98,7 @@
         "contention_cells_per_user_port_phys": 320,
         "contention_cells_per_user_port_arch": 750,
         "ack_arbitration_cells_arch": 1500,
+        "sram_geometry": "regular",
         "sram_macros": []
       },
       "actuals": {
@@ -154,6 +161,7 @@
         "ctrl_ff_bits": 50000,
         "xbar_ctrl_phys_um2": 95000.0,
         "xbar_ctrl_arch_um2": 110000.0,
+        "sram_geometry": "regular",
         "sram_macros": []
       },
       "actuals": {
@@ -210,6 +218,7 @@
         "typical_n_writes": 20,
         "target_packet_bytes": 7168,
         "target_dsa_bw_bytes_per_cycle": 256.0,
+        "sram_geometry": "strip",
         "sram_macros": [
           {
             "name": "ITCM_256x39b_LVTR",
@@ -280,6 +289,7 @@
         "vsfu_arch_um2_per_lane": 2800.0,
         "ctrl_fmt_phys_um2": 100000.0,
         "ctrl_fmt_arch_um2": 170000.0,
+        "sram_geometry": "strip",
         "sram_macros": [
           {
             "name": "VRF_128x128b",
@@ -387,7 +397,8 @@
         "logic_arch_um2": 5380000.0,
         "dw_fifo_um2": 1290000.0,
         "lane4x_sram_fill_max": 0.527278,
-        "pipe_stages": 2
+        "pipe_stages": 2,
+        "sram_geometry": "regular"
       },
       "actuals": {
         "dc_area_um2": 44874736.0,
@@ -447,7 +458,12 @@
         "ctrl_xbar_phys_um2": 200000.0,
         "ctrl_xbar_arch_um2": 200000.0,
         "num_banks": 8,
-        "sram_in_crit_path": true
+        "sram_in_crit_path": true,
+        "sram_geometry": "regular",
+        "scale_read_ports": 9,
+        "scale_write_ports": 9,
+        "scale_sram_port_type": "2PRF_ERW",
+        "scale_multibank_replication": 9
       },
       "actuals": {
         "dc_area_um2": 2550000.0,
@@ -463,11 +479,11 @@
         "su_delay_ps": 300.0,
         "corner": "ss_cold",
         "power_mw": null,
-        "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.055 mm2 (18.3x SRAM floor 57.7k um2), nearly matching the entire 1 MiB data SRAM (1.26 mm2)."
+        "notes": "Cross-validation reference: 32 KiB FF cm_scale_sram consumes ~1.054 mm2 (18.3x vs unfair 1RW SRAM floor 57.7k um2, but only 2.03x vs 9R9W port-feasible 9x 2PRF_ERW floor 519.0k um2; port-feasible A_phys=1.98 mm2, eta_total=77.5%)."
       },
       "guardrails": {
         "max_ff_over_sram_ratio": 5.0,
-        "description": "Highlights textbook FF-vs-SRAM medium mismatch (18.3x) on 1024-deep scale array."
+        "description": "Evaluates FF-vs-SRAM medium mismatch under real port constraints (9R9W: 2.03x vs 9x 2PRF_ERW floor, down from 18.3x naive 1RW)."
       }
     }
   },

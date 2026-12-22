@@ -57,16 +57,22 @@ class TestWebServerAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/html", hdrs.get("Content-Type", ""))
         self.assertIn(b"BachCore PPA Roofline", raw)
+        self.assertIn(b"sb-ulvt-warning", raw)
+        self.assertIn(b"tech-policy-strip", raw)
 
         status, hdrs, raw = self._request("GET", "/styles.css")
         self.assertEqual(status, 200)
         self.assertIn("text/css", hdrs.get("Content-Type", ""))
         self.assertIn(b"--accent", raw)
+        self.assertIn(b".tiered-fp-box", raw)
+        self.assertIn(b".calc-filter-tabs", raw)
 
         status, hdrs, raw = self._request("GET", "/app.js")
         self.assertEqual(status, 200)
         self.assertIn("javascript", hdrs.get("Content-Type", ""))
         self.assertIn(b"apiDteSweep", raw)
+        self.assertIn(b"BREAKDOWN_LABELS", raw)
+        self.assertIn(b"jsCalcTieredFpBound", raw)
 
         status, hdrs, raw = self._request("GET", "/static_bootstrap.json")
         self.assertEqual(status, 200)

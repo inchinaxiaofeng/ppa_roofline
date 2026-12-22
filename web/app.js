@@ -19,6 +19,7 @@
     activeTab: "overview",
     ladderMode: "log", // "log" | "norm"
     selectedModule: "DTE",
+    calcFilterGroup: "all", // "all" | "area" | "timing" | "throughput" | "guardrail"
     timingPrefs: {}, // { [moduleId]: { vt_tier, use_signoff_margin, same_cycle_contention } }
     liveModuleEval: {}, // cached /api/evaluate override results per module
     muPrecision: "W8A8",
@@ -151,6 +152,28 @@
     const fpInf = Number(tech.fp_inflation || 1.52);
     const sramBound = aSramLef > 0 && rho > 0 ? aSramLef / rho : 0;
     return Math.max(sramBound, fpInf * aDc);
+  }
+
+  function jsCalcTieredFpBound(aDc, aSramLef, tech, sramGeometry = "regular") {
+    const geom = String(sramGeometry || "regular").toLowerCase() === "strip" ? "strip" : "regular";
+    const sramUtil = Number(
+      geom === "strip"
+        ? (tech.pr_util_sram_strip ?? 0.60)
+        : (tech.pr_util_sram_regular ?? 0.70)
+    );
+    const logicUtil = Number(tech.pr_util_logic_ff ?? 0.55);
+    const logicArea = Math.max(0.0, aDc - aSramLef);
+    const sramFp = aSramLef > 0 && sramUtil > 0 ? aSramLef / sramUtil : 0.0;
+    const logicFp = logicArea > 0 && logicUtil > 0 ? logicArea / logicUtil : 0.0;
+    const totalFpTiered = sramFp + logicFp;
+    return {
+      a_fp_tiered_um2: +totalFpTiered.toFixed(2),
+      fp_sram_util: +sramUtil.toFixed(4),
+      fp_logic_util: +logicUtil.toFixed(4),
+      fp_sram_part_um2: +sramFp.toFixed(2),
+      fp_logic_part_um2: +logicFp.toFixed(2),
+      sram_geometry: geom,
+    };
   }
 
   function jsResolveVtGateDelays(actuals, tech) {
@@ -644,6 +667,7 @@
       aArch = aSeq + aCombArch;
       [aSramLef] = jsCalcSramSummary(spec.sram_macros || []);
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "regular");
       breakdown = {
         state_bits_min: baseBits,
         state_bits_actual: actBits,
@@ -655,6 +679,7 @@
         same_cycle_contention: sameCont,
         a_comb_phys_um2: +aCombPhys.toFixed(2),
         a_comb_arch_um2: +aCombArch.toFixed(2),
+        ...fpTiered,
       };
       if (actBits < Number(guard.min_state_ff_bits ?? 12000)) {
         cheatReasons.push(`state_ff_bits=${actBits} < min_state_ff_bits=${guard.min_state_ff_bits ?? 12000}`);
@@ -699,6 +724,7 @@
       [aSramLef] = jsCalcSramSummary(spec.sram_macros || []);
       if (st === "sram" && aSramLef === 0) aSramLef = cfgBits * Number(tech.a_sram_dte_pbuf ?? 0.22);
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "regular");
       breakdown = {
         payload_storage_type: st,
         d_in_min: dInMin,
@@ -707,6 +733,8 @@
         out_buf_depth: outD,
         min_payload_kib: +(minBits / 8192).toFixed(2),
         cfg_payload_kib: +(cfgBits / 8192).toFixed(2),
+        ctrl_ff_um2: +ctrlUm2.toFixed(2),
+        ...fpTiered,
       };
       if (guard.require_inch_latency_hiding !== false && inD < dInMin) {
         cheatReasons.push(`in_buf_depth=${inD} < latency-hiding floor ${dInMin}`);
@@ -731,7 +759,15 @@
       aPhys = sBits * Number(tech.a_sram_tcm_merged ?? 0.18) + Number(spec.logic_phys_um2);
       aArch = aSramLef + Number(spec.logic_arch_um2);
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
-      breakdown = { sram_bytes: sBits / 8, sram_share_of_dc: +(aSramLef / aDc).toFixed(4) };
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "strip");
+      breakdown = {
+        sram_bytes: sBits / 8,
+        sram_share_of_dc: +(aSramLef / aDc).toFixed(4),
+        a_sram_phys_um2: +(sBits * Number(tech.a_sram_tcm_merged ?? 0.18)).toFixed(2),
+        a_sram_lef_um2: +aSramLef.toFixed(2),
+        all_instances_dc_um2: +(aDc * Number(cfg.instance_count ?? 1)).toFixed(2),
+        ...fpTiered,
+      };
       if (sBits / 8 < Number(guard.min_sram_bytes ?? 12288)) cheatReasons.push("TCM SRAM below floor");
       throughput = { summary: "Single-thread DSAW dispatch scalar control core.", ceilings: {}, active_bottleneck: "rv_dispatch_no_wb_bypass", metrics: { wb_bypass: !!spec.wb_bypass } };
       calcs.push(
@@ -748,7 +784,14 @@
       aPhys = sBits * Number(tech.a_sram_med) + dpPhys;
       aArch = aSramLef + dpArch;
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
-      breakdown = { a_sram_lef_um2: +aSramLef.toFixed(2), datapath_ctrl_arch_um2: +dpArch.toFixed(2) };
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "strip");
+      breakdown = {
+        a_sram_phys_um2: +(sBits * Number(tech.a_sram_med)).toFixed(2),
+        a_sram_lef_um2: +aSramLef.toFixed(2),
+        datapath_ctrl_phys_um2: +dpPhys.toFixed(2),
+        datapath_ctrl_arch_um2: +dpArch.toFixed(2),
+        ...fpTiered,
+      };
       throughput = { summary: "Peak 32 GOPS FP32 / 64 GOPS BF16 vs 128 GB/s Cmem.", ceilings: {}, active_bottleneck: "cmem_128gbps_below_ai_ridge", metrics: { ai_ridge_fp32_ops_per_byte: 0.25, ai_ridge_bf16_ops_per_byte: 0.5 } };
       calcs.push(
         jsCalcStep("area", "向量寄存器堆 VRF + MRF (64KB + 4KB)", "A_sram_lef = 32×VRF + 4×MRF", `36 颗小宏合计 ${(sBits / 8192).toFixed(0)} KiB`, `A_sram_lef=${fmtArea(aSramLef)}`, "36 颗窄小 SRAM 宏支撑 1024b 向量并行读写。"),
@@ -766,11 +809,26 @@
       aPhys = aSramPhys + aLogPhys;
       aArch = aSramLef + aLogArch;
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech, spec.lane4x_sram_fill_max ?? tech.sram_lef_fill_max);
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "regular");
       const etaLogRtl = aLogArch / aLogDc;
       const etaLogTot = aLogPhys / aLogDc;
+      const etaLogArch = aLogArch > 0 ? aLogPhys / aLogArch : 1;
+      const etaSramPhys = aSramLef > 0 ? aSramPhys / aSramLef : 1;
       if (etaLogRtl > 1.0001) cheatReasons.push(`MU logic-only eta_logic_rtl=${(etaLogRtl * 100).toFixed(1)}% > 100%`);
       if (etaLogTot < 0.5) warnings.push(`Non-SRAM logic efficiency low (${(etaLogTot * 100).toFixed(1)}%)`);
-      breakdown = { a_logic_phys_um2: aLogPhys, a_logic_arch_um2: aLogArch, a_logic_dc_um2: aLogDc, eta_logic_rtl: +etaLogRtl.toFixed(4), eta_logic_total: +etaLogTot.toFixed(4) };
+      breakdown = {
+        mmem_mib: +(sBits / (8 * 1024 * 1024)).toFixed(2),
+        a_sram_phys_um2: +aSramPhys.toFixed(2),
+        a_sram_lef_um2: +aSramLef.toFixed(2),
+        eta_sram_phys: +etaSramPhys.toFixed(4),
+        a_logic_phys_um2: aLogPhys,
+        a_logic_arch_um2: aLogArch,
+        a_logic_dc_um2: aLogDc,
+        eta_logic_arch: +etaLogArch.toFixed(4),
+        eta_logic_rtl: +etaLogRtl.toFixed(4),
+        eta_logic_total: +etaLogTot.toFixed(4),
+        ...fpTiered,
+      };
       throughput = { summary: "Batch=1 GEMV exact Ridge Point @ 8 TB/s Mmem.", ceilings: {}, active_bottleneck: "mmem_8tbs_exact_ridge", metrics: {} };
       calcs.push(
         jsCalcStep("area", "36 MiB Mmem SRAM LEF 与后端宏填充墙", "A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)", `LEF=${fmtArea(aSramLef)}, ρ_max=${((spec.lane4x_sram_fill_max ?? 0.5273) * 100).toFixed(2)}%`, `A_FP,bound = ${fmtArea(aFpBound)}`, "16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端占地。"),
@@ -780,31 +838,81 @@
     } else if (archetype === "memory_subsys") {
       let sBits = 0;
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
-      let ffP = 0;
+      const aSramPhys = sBits * Number(tech.a_sram_med);
+      const scaleReadPorts = Math.round(Number(spec.scale_read_ports ?? 1));
+      const scaleWritePorts = Math.round(Number(spec.scale_write_ports ?? 1));
+      const scalePortType = String(spec.scale_sram_port_type || "1RW");
+      const scaleRepl = Math.max(1, Math.round(Number(spec.scale_multibank_replication ?? 1)));
+
+      let ffPhys1rw = 0;
+      let ffPhysMulti = 0;
       let ffA = 0;
       let ffAct = 0;
-      let maxRatio = 1;
+      let maxRatio1rw = 1;
+      let maxRatioMulti = 1;
       for (const arr of spec.ff_arrays || []) {
         const bits = Number(arr.count) * Number(arr.depth) * Number(arr.width_data);
-        const p = bits * Number(arr.phys_sram_density ?? 0.22);
-        const a = bits * Number(arr.arch_ff_density ?? 3.26);
-        const act = bits * Number(arr.actual_ff_density ?? 4.02);
-        ffP += p;
+        const p1rw = bits * Number(arr.phys_sram_density ?? tech.a_sram_dte_pbuf ?? 0.22);
+        const pMulti = p1rw * scaleRepl;
+        const a = bits * Number(arr.arch_ff_density ?? tech.a_ff1024_arch ?? 3.26);
+        const act = bits * Number(arr.actual_ff_density ?? tech.a_ff1024_array ?? 4.02);
+        ffPhys1rw += p1rw;
+        ffPhysMulti += pMulti;
         ffA += a;
         ffAct += act;
-        if (p > 0) maxRatio = Math.max(maxRatio, act / p);
+        if (p1rw > 0) maxRatio1rw = Math.max(maxRatio1rw, act / p1rw);
+        if (pMulti > 0) maxRatioMulti = Math.max(maxRatioMulti, act / pMulti);
       }
-      aPhys = sBits * Number(tech.a_sram_med) + ffP + Number(spec.ctrl_xbar_phys_um2 ?? 0);
-      aArch = aSramLef + ffA + Number(spec.ctrl_xbar_arch_um2 ?? 0);
+      const ctrlPhys = Number(spec.ctrl_xbar_phys_um2 ?? 0);
+      const ctrlArch = Number(spec.ctrl_xbar_arch_um2 ?? ctrlPhys);
+      const aPhys1rwUnconstrained = aSramPhys + ffPhys1rw + ctrlPhys;
+      aPhys = aSramPhys + ffPhysMulti + ctrlPhys;
+      aArch = aSramLef + ffA + ctrlArch;
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
-      if (maxRatio >= Number(guard.max_ff_over_sram_ratio ?? 5)) {
-        archReasons.push(`FF array exceeds SRAM floor by ${maxRatio.toFixed(1)}x`);
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "regular");
+      const maxRatioGuard = Number(guard.max_ff_over_sram_ratio ?? 5);
+      if (maxRatioMulti >= maxRatioGuard) {
+        archReasons.push(`FF storage array exceeds port-feasible SRAM physical floor by ${maxRatioMulti.toFixed(2)}x (>= ${maxRatioGuard.toFixed(1)}x threshold)`);
+      } else if (maxRatio1rw >= maxRatioGuard) {
+        warnings.push(`Scale array requires ${scaleReadPorts}R${scaleWritePorts}W (${scaleRepl}x ${scalePortType} optimistic floor=${fmtArea(ffPhysMulti)}), narrowing FF-vs-SRAM gap from ${maxRatio1rw.toFixed(1)}x (unfair 1RW) to ${maxRatioMulti.toFixed(2)}x; port/banking reduction is prerequisite before FF->SRAM swap`);
       }
-      breakdown = { scale_ff_over_sram_ratio: +maxRatio.toFixed(2) };
-      throughput = { summary: `Memory subsystem ref (${maxRatio.toFixed(1)}x FF/SRAM mismatch).`, ceilings: {}, active_bottleneck: "ff_scale_array_medium_mismatch", metrics: {} };
+      breakdown = {
+        data_sram_lef_um2: +aSramLef.toFixed(2),
+        scale_read_ports: scaleReadPorts,
+        scale_write_ports: scaleWritePorts,
+        scale_sram_port_type: scalePortType,
+        scale_multibank_replication: scaleRepl,
+        scale_sram_1rw_ideal_um2: +ffPhys1rw.toFixed(2),
+        scale_sram_multiport_um2: +ffPhysMulti.toFixed(2),
+        scale_sram_phys_um2: +ffPhysMulti.toFixed(2),
+        a_phys_1rw_unconstrained_um2: +aPhys1rwUnconstrained.toFixed(2),
+        scale_ff_arch_um2: +ffA.toFixed(2),
+        scale_ff_actual_um2: +ffAct.toFixed(2),
+        scale_ff_over_sram_1rw_ratio: +maxRatio1rw.toFixed(2),
+        scale_ff_over_sram_multiport_ratio: +maxRatioMulti.toFixed(2),
+        scale_ff_over_sram_ratio: +maxRatioMulti.toFixed(2),
+        ...fpTiered,
+      };
+      throughput = {
+        summary: `Memory subsystem ref: 1 MiB Data SRAM + 32 KiB Scale array (${scaleReadPorts}R${scaleWritePorts}W); FF scale array is ${maxRatioMulti.toFixed(2)}x port-feasible ${scaleRepl}x ${scalePortType} floor (vs ${maxRatio1rw.toFixed(1)}x naive 1RW).`,
+        ceilings: { data_sram_kib: +(sBits / 8192).toFixed(2), scale_read_ports: scaleReadPorts, scale_write_ports: scaleWritePorts },
+        active_bottleneck: scaleRepl > 1 ? "scale_array_multiport_vs_ff_tradeoff" : "ff_scale_array_medium_mismatch",
+        metrics: {
+          scale_ff_over_sram_1rw_ratio: +maxRatio1rw.toFixed(2),
+          scale_ff_over_sram_multiport_ratio: +maxRatioMulti.toFixed(2),
+          scale_ff_over_sram_ratio: +maxRatioMulti.toFixed(2),
+        },
+      };
       calcs.push(
-        jsCalcStep("area", "1 MiB Data SRAM vs 32 KiB Scale FF 介质失配", "膨胀倍数 = Scale_FF 实测 / SRAM 物理下界", `Data SRAM=${fmtArea(aSramLef)} vs Scale FF=${fmtArea(ffAct)} vs 底线=${fmtArea(ffP)}`, `Scale FF 膨胀 ${maxRatio.toFixed(1)}×`, "1024 深阵列强行用 FF 造成面积爆炸，换 SRAM 可立省 ~1.00 mm²。"),
-        jsCalcStep("throughput", "存储子系统带宽与容量参考", "Data SRAM 64×1024×138b + Scale 8×1024×32b", `Data SRAM=${(sBits / 8192).toLocaleString()} KiB`, `触发 ARCH_MISMATCH (${maxRatio.toFixed(1)}×)`, "用作校准整个 PPA Roofline 存储密度模型可信度的对照样本。")
+        jsCalcStep(
+          "area",
+          `1 MiB Data SRAM vs 32 KiB Scale FF（${scaleReadPorts}R${scaleWritePorts}W 多口约束修正）`,
+          "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；膨胀倍数 = Scale_FF / 端口可行下界",
+          `Data SRAM=${fmtArea(aSramLef)} (1 MiB) | Scale FF=${fmtArea(ffAct)} (32 KiB) | 1RW 理想=${fmtArea(ffPhys1rw)} (${maxRatio1rw.toFixed(1)}×) | ${scaleRepl}× ${scalePortType} 端口可行=${fmtArea(ffPhysMulti)} (${maxRatioMulti.toFixed(2)}×)`,
+          `端口可行 A_phys=${fmtArea(aPhys)}；忽略端口 1RW 下界=${fmtArea(aPhys1rwUnconstrained)}`,
+          `不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 ${maxRatio1rw.toFixed(1)}×，但实际需求是 ${scaleReadPorts}R${scaleWritePorts}W：${scaleRepl}× ${scalePortType} 乐观下界已达 ${fmtArea(ffPhysMulti)}，真实差距收窄至 ~${maxRatioMulti.toFixed(2)}×；分档 PR 估算=${fmtArea(fpTiered.a_fp_tiered_um2)}。`
+        ),
+        jsCalcStep("throughput", "存储子系统端口约束与容量参考", `Data SRAM 64×1024×138b + Scale 8×1024×32b (${scaleReadPorts}R${scaleWritePorts}W)`, `Data SRAM=${(sBits / 8192).toLocaleString()} KiB`, `${maxRatioMulti.toFixed(2)}× 端口可行差距`, "先降端口/分 Bank，再评估 FF 换 SRAM。")
       );
     } else {
       let sBits = 0;
@@ -818,13 +926,14 @@
       aPhys = sPhys + ffBits * Number(spec.ff_density_phys ?? tech.a_ff_compact ?? 0.85) + combP + dpP;
       aArch = aSramLef + ffBits * Number(spec.ff_density_arch ?? tech.a_ff_gated ?? 0.97) + combA + dpA;
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
+      const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "regular");
       if (guard.min_ff_bits != null && ffBits < Number(guard.min_ff_bits)) {
         cheatReasons.push(`ff_bits=${ffBits} < min_ff_bits=${guard.min_ff_bits}`);
       }
       if (guard.min_sram_bytes != null && sBits / 8 < Number(guard.min_sram_bytes)) {
         cheatReasons.push(`sram_bytes=${sBits / 8} < min_sram_bytes=${guard.min_sram_bytes}`);
       }
-      breakdown = { sram_bits: sBits, ff_bits: ffBits, a_sram_phys_um2: +sPhys.toFixed(2), a_sram_lef_um2: +aSramLef.toFixed(2), datapath_phys_um2: dpP, datapath_arch_um2: dpA };
+      breakdown = { sram_bits: sBits, ff_bits: ffBits, a_sram_phys_um2: +sPhys.toFixed(2), a_sram_lef_um2: +aSramLef.toFixed(2), datapath_phys_um2: dpP, datapath_arch_um2: dpA, ...fpTiered };
       if (spec.peak_ops_per_cycle != null && spec.mem_bw_bytes_per_cycle > 0) {
         const ridge = Number(spec.peak_ops_per_cycle) / Number(spec.mem_bw_bytes_per_cycle);
         throughput = {
@@ -1082,54 +1191,229 @@
   // -------------------------------------------------------------------------
   const TERM_GUIDE_ITEMS = [
     {
+      tier: "Tier-0",
       key: "A_phys",
-      title: "A_phys（物理理论极限）",
+      title: "物理理论极限",
       color: "#34d399",
       short: "理想最优存储 + 最小算子/状态位",
-      detail: "物理定律允许的最小面积（如 DTE 换 SRAM 后 246k、TS 最小状态+译码 34.2k）。",
+      detail: "物理定律允许的最小面积（如 DTE 换 SRAM 246k、TS 最小状态+译码 34.2k、Cmem 9R9W 多口 SRAM 1.98 mm²）。",
     },
     {
+      tier: "Tier-1",
       key: "A_arch",
-      title: "A_arch（微架构底线 / 防作弊红线）",
+      title: "微架构底线（防作弊红线）",
       color: "#38bdf8",
-      short: "锁定当前 SRAM/FF 选型与延迟隐藏深度",
-      detail: "不改微架构契约前提下的合法底线；DC 面积若跌破它（η_RTL > 100%）即判 CHEAT_ALERT。",
+      short: "锁定当前 SRAM/FF 与延迟隐藏深度",
+      detail: "不改微架构契约的合法底线；DC 面积若跌破它（η_RTL > 100%）即判 CHEAT_ALERT。",
     },
     {
+      tier: "Tier-2",
       key: "A_DC",
-      title: "A_DC（DC 综合实测）",
+      title: "DC 综合实测",
       color: "#f59e0b",
-      short: "85p / 基线 Design Compiler 综合面积",
-      detail: "当前 RTL 在 TSMC 12nm 综合工具下的实际占位，用来对比 A_arch 算 RTL 效率。",
+      short: "85p / 基线 Design Compiler 实测",
+      detail: "当前 RTL 在 TSMC 12nm 综合工具下的实际面积，用于对比 A_arch 计算 RTL 效率 (MFU)。",
     },
     {
+      tier: "Tier-3",
       key: "A_FP",
-      title: "A_FP（版图占位下界）",
+      title: "版图占位预估",
       color: "#a78bfa",
-      short: "计入布线膨胀 1.52× 与宏填充上限 ≤53%",
-      detail: "后端 Floorplan 阶段必须留出的物理版图下界：max(SRAM LEF / ρ_max, 1.52 × A_DC)。",
+      short: "分档 PR（SRAM/0.7·浅窄/0.6·逻辑/0.55）",
+      detail: "旧版经验下界 max(SRAM LEF/ρ, 1.52×A_DC)；新版分档 PR 按常规 SRAM /0.70、浅窄宏 /0.60、逻辑/FF /0.55 分别折算。",
     },
   ];
+
+  // Human-readable Chinese label dictionary for every backend breakdown key
+  const BREAKDOWN_LABELS = {
+    state_bits_min: "最小状态寄存器位数",
+    state_bits_actual: "实测状态寄存器位数",
+    a_seq_min_um2: "最小状态 FF 面积",
+    a_comb_base_phys_um2: "基础译码逻辑 (物理极限)",
+    a_comb_base_arch_um2: "基础译码逻辑 (微架构底线)",
+    a_comb_contention_phys_um2: "同拍竞争逻辑 (物理极限)",
+    a_comb_contention_arch_um2: "同拍竞争 + 6路ACK (微架构)",
+    same_cycle_contention: "同拍并发竞争开关",
+    a_comb_phys_um2: "组合逻辑总计 (物理极限)",
+    a_comb_arch_um2: "组合逻辑总计 (微架构底线)",
+    payload_storage_type: "Payload 存储介质",
+    d_in_min: "InCh 最小延迟隐藏深度",
+    d_out_min: "OutCh 最小延迟隐藏深度",
+    in_buf_depth: "InCh 当前缓存深度",
+    out_buf_depth: "OutCh 当前缓存深度",
+    min_payload_kib: "最小合法缓存容量",
+    cfg_payload_kib: "当前配置缓存容量",
+    a_arch_min_depth_um2: "最小深度对应 A_arch",
+    ctrl_ff_um2: "控制面触发器面积",
+    sram_bytes: "TCM SRAM 总容量",
+    sram_share_of_dc: "SRAM 占 DC 面积比",
+    a_sram_phys_um2: "SRAM 物理理论下界",
+    a_sram_lef_um2: "SRAM LEF 实测占地",
+    all_instances_dc_um2: "全核多实例总 DC 面积",
+    datapath_ctrl_phys_um2: "算子与控制 (物理极限)",
+    datapath_ctrl_arch_um2: "算子与控制 (微架构底线)",
+    eta_rtl_9t_tight: "9T 紧时序 RTL 效率",
+    mmem_mib: "Mmem SRAM 总容量",
+    eta_sram_phys: "SRAM 物理密度效率",
+    a_logic_phys_um2: "非 SRAM 逻辑 (物理极限)",
+    a_logic_arch_um2: "非 SRAM 逻辑 (微架构底线)",
+    a_logic_dc_um2: "非 SRAM 逻辑 (DC 实测)",
+    eta_logic_arch: "纯逻辑架构效率",
+    eta_logic_rtl: "纯逻辑 RTL 效率",
+    eta_logic_total: "纯逻辑总物理效率",
+    data_sram_lef_um2: "1 MiB Data SRAM 面积",
+    scale_read_ports: "Scale 并发读端口数",
+    scale_write_ports: "Scale 并发写端口数",
+    scale_sram_port_type: "多口 SRAM 宏类型",
+    scale_multibank_replication: "多 Bank 复制份数",
+    scale_sram_1rw_ideal_um2: "单口 1RW 理论极限 (忽略9R9W)",
+    scale_sram_multiport_um2: "9R9W 多口 2PRF 物理可行下界",
+    scale_sram_phys_um2: "Scale 端口可行物理下界",
+    a_phys_1rw_unconstrained_um2: "忽略端口限制 1RW 总下界",
+    scale_ff_arch_um2: "Scale FF 微架构下界",
+    scale_ff_actual_um2: "Scale FF 实测面积",
+    scale_ff_over_sram_1rw_ratio: "FF / 单口 1RW 倍数 (不公平)",
+    scale_ff_over_sram_multiport_ratio: "FF / 9R9W 多口 SRAM 真实倍数",
+    scale_ff_over_sram_ratio: "Scale FF / 端口可行 SRAM 倍数",
+    a_fp_tiered_um2: "分档 PR 版图预估",
+    fp_sram_util: "PR SRAM 利用率",
+    fp_logic_util: "PR 逻辑/FF 利用率",
+    fp_sram_part_um2: "PR SRAM 折算占位",
+    fp_logic_part_um2: "PR 逻辑/FF 折算占位",
+    sram_geometry: "SRAM 宏几何形态",
+    sram_bits: "SRAM 总位数",
+    ff_bits: "触发器总位数",
+    datapath_phys_um2: "数据通路 (物理极限)",
+    datapath_arch_um2: "数据通路 (微架构底线)",
+  };
+
+  const TIERED_FP_KEYS = new Set([
+    "a_fp_tiered_um2",
+    "fp_sram_util",
+    "fp_logic_util",
+    "fp_sram_part_um2",
+    "fp_logic_part_um2",
+    "sram_geometry",
+  ]);
+
+  const THROUGHPUT_METRIC_LABELS = {
+    num_users: "并发用户流数",
+    num_tasks: "Task LUT 表项数",
+    lut_lookup_ports: "LUT 并发查表口",
+    peak_uni_gbps: "单向峰值带宽",
+    peak_bi_gbps: "双向峰值带宽",
+    wb_bypass: "WB 写回旁路",
+    ai_ridge_fp32_ops_per_byte: "FP32 算存脊点 (Ops/B)",
+    ai_ridge_bf16_ops_per_byte: "BF16 算存脊点 (Ops/B)",
+    ai_ridge_ops_per_byte: "算存脊点 AI_ridge (Ops/B)",
+    scale_ff_over_sram_1rw_ratio: "FF / 单口 1RW 倍数",
+    scale_ff_over_sram_multiport_ratio: "FF / 9R9W 多口真实倍数",
+    scale_ff_over_sram_ratio: "FF / 端口可行 SRAM 倍数",
+    mmem_bw_tbps: "Mmem 片上带宽 (TB/s)",
+    batch1_weight_bw_bpc: "Batch=1 权重带宽 (B/T)",
+    dsaw_dispatch_bw_fw_bpc: "固件派发带宽 (B/T)",
+    dsaw_dispatch_bw_bypass_bpc: "旁路派发带宽 (B/T)",
+  };
+
+  const BOTTLENECK_LABELS = {
+    combinational_depth_and_trigger_latency: "组合逻辑深度 & 5T 触发延迟",
+    wostd_and_outch_pbuf_at_mmem_30T: "Mmem 30T 下的 wostd / OutCh pbuf",
+    rv_dispatch_no_wb_bypass: "单线程 DSAW 派发（未开 WB 旁路）",
+    cmem_128gbps_below_ai_ridge: "128 GB/s Cmem 带宽墙（低 AI 算子）",
+    mmem_8tbs_exact_ridge: "8 TB/s Mmem 精确脊点对齐",
+    scale_array_multiport_vs_ff_tradeoff: "9R9W 多口约束 vs FF 面积权衡",
+    ff_scale_array_medium_mismatch: "Scale FF 存储介质错配",
+    generic_ridge: "通用算力-带宽脊点",
+  };
+
+  function labelBreakdownKey(key) {
+    return BREAKDOWN_LABELS[key] || key;
+  }
+
+  function formatBreakdownValue(key, val) {
+    if (val == null) return "—";
+    if (typeof val === "boolean") return val ? "开启" : "关闭";
+    if (key === "sram_geometry") return val === "strip" ? "浅窄宏 strip (/0.60)" : "常规宏 regular (/0.70)";
+    if (key === "payload_storage_type") {
+      const m = { ff_gated_32: "门控 FF-32 (1.08)", ff_ungated_32: "无门控 FF-32 (1.42)", sram: "紧凑 SRAM (0.22)" };
+      return m[val] || String(val);
+    }
+    if (typeof val === "number") {
+      if (key.includes("um2")) return fmtArea(val);
+      if (key.startsWith("eta_") || key.includes("share") || key.includes("util")) return fmtPct(val);
+      if (key.includes("ratio")) return `${val.toFixed(2)}×`;
+      if (key.endsWith("_mib")) return `${val} MiB`;
+      if (key.endsWith("_kib")) return `${val} KiB`;
+      if (key.endsWith("_bytes")) return `${val.toLocaleString()} B`;
+      if (key.includes("bits")) return `${val.toLocaleString()} b`;
+      if (key.endsWith("_ports")) return `${val} 口`;
+      if (key.includes("replication")) return `${val}×`;
+      if (key.includes("depth") || key === "d_in_min" || key === "d_out_min") return `${val} entries`;
+      return String(val);
+    }
+    return String(val);
+  }
+
+  function renderPolicyStripHtml(compact = false) {
+    const tech = state.config?.tech_lib || {};
+    const sramReg = tech.pr_util_sram_regular ?? 0.70;
+    const sramStrip = tech.pr_util_sram_strip ?? 0.60;
+    const logicUtil = tech.pr_util_logic_ff ?? 0.55;
+    const fanoutTh = tech.fanout_buffer_tree_threshold ?? 32;
+    const ulvtPol = tech.ulvt_policy || "FORBIDDEN";
+
+    if (compact) {
+      return `
+        <div class="policy-strip" title="2026-12-10 / 12-22 后端与架构共识红线">
+          <span class="policy-chip is-danger" data-tt="12-10 周会已禁用 ULVT，页面中 ULVT 选项仅作理论极限参考">🚫 ULVT ${ulvtPol === "FORBIDDEN" ? "禁用" : escHtml(ulvtPol)}</span>
+          <span class="policy-chip is-warn" data-tt="后端推荐单驱动扇出 < 24；扇出 > ${fanoutTh} 会插入多级 Buffer 树导致面积与延迟膨胀">⚡ 扇出 &gt; ${fanoutTh} Buffer Tree 膨胀</span>
+          <span class="policy-chip is-info" data-tt="分档 PR 利用率折算：常规 SRAM /${sramReg.toFixed(2)} · 浅窄宏 /${sramStrip.toFixed(2)} · 逻辑/FF /${logicUtil.toFixed(2)}">📐 分层 PR：SRAM/${sramReg.toFixed(2)} · 浅窄/${sramStrip.toFixed(2)} · 逻辑/${logicUtil.toFixed(2)}</span>
+        </div>
+      `;
+    }
+    return `
+      <div class="card-header" style="margin-bottom:4px">
+        <div>
+          <h2 style="font-size:14.5px">工程策略与后端红线 (Engineering Policy &amp; Redlines)</h2>
+          <p class="card-desc">来自 12-10 周会与 12-22 后端 PR 口径对齐的硬约束，全站评估与体检台统一生效</p>
+        </div>
+      </div>
+      <div class="policy-strip-grid">
+        <div class="policy-card-item" style="--policy-color: var(--cheat-fg)">
+          <div class="policy-card-title">🚫 ULVT 禁用（12-10 周会）</div>
+          <div class="policy-card-desc">工艺策略 <code>ulvt_policy = ${escHtml(ulvtPol)}</code>；主力采用 SVT（30ps）与少量 LVT（24ps），ULVT 仅作理论极限参考。</div>
+        </div>
+        <div class="policy-card-item" style="--policy-color: var(--opt-fg)">
+          <div class="policy-card-title">⚡ 扇出 &gt; ${fanoutTh} Buffer Tree 膨胀</div>
+          <div class="policy-card-desc">后端单级驱动建议 &lt; 24；超过 <code>${fanoutTh}</code> 会自动插入多级 Buffer 树，推高面积与组合路径延迟。</div>
+        </div>
+        <div class="policy-card-item" style="--policy-color: var(--accent)">
+          <div class="policy-card-title">📐 分层 PR 折算规则</div>
+          <div class="policy-card-desc">常规 SRAM <code>/${sramReg.toFixed(2)}</code> · 浅窄宏 <code>/${sramStrip.toFixed(2)}</code> · 逻辑/FF <code>/${logicUtil.toFixed(2)}</code>（MU 吻合 Jeffrey 实测 95.1%）。</div>
+        </div>
+      </div>
+    `;
+  }
 
   function renderOverviewTermGuide() {
     const el = $("#overview-term-guide");
     if (!el) return;
     el.innerHTML = `
-      <div class="card-header" style="margin-bottom:10px">
-        <div>
-          <h2 style="font-size:14px">4-Tier 术语人话速查卡（给前端 / 综合 / 后端工程师看）</h2>
-          <p class="card-desc">核心公式：<code>η_arch = A_phys / A_arch</code>（选型效率）· <code>η_RTL = A_arch / A_DC</code>（RTL 效率 / MFU）· <code>η_total = A_phys / A_DC</code></p>
+      <div class="term-guide-head">
+        <h2>4-Tier 术语人话速查卡</h2>
+        <div class="term-guide-formulas">
+          <code>η_arch = A_phys/A_arch</code>（选型） · <code>η_RTL = A_arch/A_DC</code>（MFU） · <code>η_total = A_phys/A_DC</code>
         </div>
       </div>
       <div class="term-guide-grid">
         ${TERM_GUIDE_ITEMS.map(
           (t) => `
-          <div class="term-pill" style="--term-color:${t.color}" data-tt="${escHtml(`<div class='tt-title'>${t.title}</div><div>${t.detail}</div>`)}">
+          <div class="term-pill" style="--term-color:${t.color}" data-tt="${escHtml(`<div class='tt-title'>${t.tier} · ${t.key}（${t.title}）</div><div>${t.detail}</div>`)}">
             <div class="term-pill-head">
-              <span>${escHtml(t.title)}</span>
+              <span><span class="term-tier-tag">${t.tier}</span> <strong>${escHtml(t.key)}</strong> · ${escHtml(t.title)}</span>
               <span class="help-dot">?</span>
             </div>
-            <div class="term-pill-desc">${escHtml(t.detail)}</div>
+            <div class="term-pill-desc">${escHtml(t.short)}</div>
           </div>
         `
         ).join("")}
@@ -1526,25 +1810,52 @@
       "最高 ROI 优化靶点是非 SRAM 逻辑（7.67 mm²，η_logic_total 仅 37.9%）：其中 DW_fifo 占 HAPPA 逻辑约 42%，建议压缩缓冲冗余与重复控制逻辑。",
     ],
     Cmem: [
-      "作为物理模型交叉验证标杆：32 KiB Scale Array 用 1024 深 FF 实现耗费 1.055 mm²（高达 SRAM 物理下界 57.7k µm² 的 18.3×）。",
-      "该 32 KiB FF 面积几乎等于整块 1 MiB Data SRAM（1.26 mm²，容量大 32 倍）！",
-      "工程行动：将 cm_scale_sram_ff 替换为紧凑 SRAM Macro，立省 ~1.0 mm² 核心面积。",
+      "9R9W 多口约束修正：若忽略端口数按单口 1RW 算，32 KiB Scale FF (1.054 mm²) 看似是 SRAM (57.7k µm²) 的 18.3×；但实际需 9R9W 并发，9 份 2PRF 多 Bank 乐观下界已达 519.0k µm²。",
+      "计入 9R9W 端口可行性后，FF 与多口 SRAM 的真实面积差距收窄至 2.03×（整体 A_phys 由 1.52 mm² 修正为 1.98 mm²，不再误报为 18.3× ARCH_MISMATCH）。",
+      "工程行动：先通过端口归并或分 Bank 降并发度，再评估将 cm_scale_sram_ff 替换为紧凑 SRAM Macro。",
     ],
   };
 
   const CALC_GROUP_META = {
-    area: { title: "1. 面积四层下界与效率计算", icon: "⬛" },
-    timing: { title: "2. 时序包络（R2R vs IO · VT 工艺）", icon: "⏱" },
-    throughput: { title: "3. 吞吐与带宽屋顶", icon: "⚡" },
-    guardrail: { title: "4. 四档防作弊护栏判据", icon: "🛡" },
+    area: { short: "面积", title: "1. 面积四层下界与分档 PR 计算", icon: "⬛" },
+    timing: { short: "时序", title: "2. 时序包络（R2R vs IO · VT 工艺）", icon: "⏱" },
+    throughput: { short: "吞吐", title: "3. 吞吐与带宽屋顶", icon: "⚡" },
+    guardrail: { short: "护栏", title: "4. 四档防作弊护栏判据", icon: "🛡" },
   };
 
-  function renderCalculationsHtml(calcs = [], highlightGroup = null) {
+  function renderCalculationsHtml(calcs = [], opts = {}) {
     if (!calcs || !calcs.length) {
       return `<p class="card-desc" style="margin-top:12px">暂无推导明细。</p>`;
     }
     const order = ["area", "timing", "throughput", "guardrail"];
-    return order
+    const withTabs = Boolean(opts.withTabs);
+    const activeFilter = opts.activeFilter || "all";
+    const highlightGroup = opts.highlightGroup || null;
+
+    const tabsHtml = withTabs
+      ? `
+        <div class="calc-filter-tabs" role="tablist" aria-label="推导分组筛选">
+          <button type="button" class="calc-filter-btn ${activeFilter === "all" ? "active" : ""}" data-calc-filter="all">
+            全部 <span class="calc-filter-cnt">(${calcs.length})</span>
+          </button>
+          ${order
+            .map((grp) => {
+              const cnt = calcs.filter((c) => c.group === grp).length;
+              if (!cnt) return "";
+              const meta = CALC_GROUP_META[grp] || { short: grp, icon: "•" };
+              return `
+                <button type="button" class="calc-filter-btn ${activeFilter === grp ? "active" : ""}" data-calc-filter="${grp}">
+                  ${meta.icon} ${escHtml(meta.short)} <span class="calc-filter-cnt">(${cnt})</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+    const blocksHtml = order
+      .filter((grp) => activeFilter === "all" || activeFilter === grp)
       .map((grp) => {
         const items = calcs.filter((c) => c.group === grp);
         if (!items.length) return "";
@@ -1559,10 +1870,19 @@
                   (st) => `
                 <div class="calc-step">
                   <div class="calc-step-title">${escHtml(st.title)}</div>
-                  <div class="calc-step-formula mono">${escHtml(st.formula)}</div>
-                  <div class="calc-step-io"><span style="color:var(--text-muted)">代入：</span><span class="mono">${escHtml(st.inputs)}</span></div>
-                  <div class="calc-step-res mono">结果：${escHtml(st.result)}</div>
-                  <div class="calc-step-explain">${escHtml(st.explain)}</div>
+                  <div class="calc-row">
+                    <span class="calc-pill calc-pill-formula">公式</span>
+                    <span class="calc-step-formula mono">${escHtml(st.formula)}</span>
+                  </div>
+                  <div class="calc-row">
+                    <span class="calc-pill calc-pill-input">代入</span>
+                    <span class="calc-step-io mono">${escHtml(st.inputs)}</span>
+                  </div>
+                  <div class="calc-row">
+                    <span class="calc-pill calc-pill-result">= 结果</span>
+                    <span class="calc-step-res mono">${escHtml(st.result)}</span>
+                  </div>
+                  <div class="calc-step-explain"><span class="calc-explain-label">为什么这样算：</span>${escHtml(st.explain)}</div>
                 </div>
               `
                 )
@@ -1572,6 +1892,8 @@
         `;
       })
       .join("");
+
+    return `${tabsHtml}${blocksHtml}`;
   }
 
   function renderDeepDiveTermGuide() {
@@ -1579,21 +1901,38 @@
     if (!el) return;
     el.innerHTML = TERM_GUIDE_ITEMS.map(
       (t) => `
-      <div class="term-chip" data-tt="${escHtml(`<div class='tt-title'>${t.title}</div><div>${t.detail}</div>`)}">
-        <strong style="color:${t.color}">${escHtml(t.key)}</strong>：${escHtml(t.short)} <span class="help-dot">?</span>
+      <div class="term-chip" style="--term-color:${t.color}" data-tt="${escHtml(`<div class='tt-title'>${t.tier} · ${t.key}（${t.title}）</div><div>${t.detail}</div>`)}">
+        <span><strong style="color:${t.color}">${escHtml(t.key)}</strong> ${escHtml(t.short)}</span>
+        <span class="help-dot">?</span>
       </div>
     `
     ).join("");
     bindTooltipTargets(el);
   }
 
+  function renderDeepDiveCalcDrawer(m, highlightGroup = null) {
+    const body = $("#deepdive-calc-body");
+    if (!body || !m) return;
+    body.innerHTML = renderCalculationsHtml(m.calculations || [], {
+      withTabs: true,
+      activeFilter: state.calcFilterGroup,
+      highlightGroup,
+    });
+    $$("[data-calc-filter]", body).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.calcFilterGroup = btn.dataset.calcFilter;
+        renderDeepDiveCalcDrawer(m, state.calcFilterGroup === "all" ? null : state.calcFilterGroup);
+      });
+    });
+  }
+
   function openDeepDiveCalcGroup(groupName) {
     const drawer = $("#deepdive-calc-drawer");
     if (!drawer) return;
+    const m = state.liveModuleEval[state.selectedModule] || state.report.modules[state.selectedModule];
+    state.calcFilterGroup = groupName || "all";
     drawer.open = true;
-    $$("[data-calc-block]", drawer).forEach((blk) => {
-      blk.classList.toggle("is-highlighted", blk.dataset.calcBlock === groupName);
-    });
+    renderDeepDiveCalcDrawer(m, groupName);
     const target = $(`[data-calc-block="${groupName}"]`, drawer) || drawer;
     target.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
@@ -1658,19 +1997,56 @@
 
     // Area Card
     const a = m.area;
-    const bdEntries = Object.entries(a.breakdown || {})
+    const bd = a.breakdown || {};
+    const bdEntries = Object.entries(bd)
+      .filter(([k]) => !TIERED_FP_KEYS.has(k))
       .slice(0, 6)
       .map(([k, v]) => {
-        const valStr = typeof v === "number" ? (k.includes("um2") ? fmtArea(v) : k.startsWith("eta_") || k.includes("share") ? fmtPct(v) : String(v)) : String(v);
-        return `<div class="kv-item"><div class="kv-label mono">${escHtml(k)}</div><div class="kv-val mono" style="font-size:13.5px">${escHtml(valStr)}</div></div>`;
+        const zhLabel = labelBreakdownKey(k);
+        const valStr = formatBreakdownValue(k, v);
+        return `<div class="kv-item" title="${escHtml(k)}"><div class="kv-label">${escHtml(zhLabel)}</div><div class="kv-val mono" style="font-size:13.5px">${escHtml(valStr)}</div></div>`;
       })
       .join("");
+
+    let tieredFpHtml = "";
+    if (bd.a_fp_tiered_um2 != null) {
+      const sramPart = Number(bd.fp_sram_part_um2 ?? 0);
+      const logicPart = Number(bd.fp_logic_part_um2 ?? 0);
+      const totalTiered = Math.max(Number(bd.a_fp_tiered_um2), 1);
+      const sramPct = Math.min(100, (sramPart / totalTiered) * 100);
+      const logicPct = Math.max(0, 100 - sramPct);
+      const sramUtil = Number(bd.fp_sram_util ?? 0.70);
+      const logicUtil = Number(bd.fp_logic_util ?? 0.55);
+      const geomLabel = bd.sram_geometry === "strip" ? "浅窄宏 /0.60" : "常规 SRAM /0.70";
+      const muCompareHtml =
+        m.module_id === "MU" && a.a_fp_actual_um2
+          ? `<div class="tiered-fp-compare">✓ 后端实测对照：分档 PR <strong>${fmtArea(bd.a_fp_tiered_um2)}</strong> vs Jeffrey 实测 Floorplan <strong>${fmtArea(a.a_fp_actual_um2)}</strong>（吻合度 ${((bd.a_fp_tiered_um2 / a.a_fp_actual_um2) * 100).toFixed(1)}%）</div>`
+          : "";
+      tieredFpHtml = `
+        <div class="tiered-fp-box" title="a_fp_tiered_um2 = A_sram / ${sramUtil.toFixed(2)} + A_logic / ${logicUtil.toFixed(2)}">
+          <div class="tiered-fp-head">
+            <span class="tiered-fp-title">📐 分层 PR 版图预估 <span class="vt-pill">${geomLabel} · 逻辑 /${logicUtil.toFixed(2)}</span></span>
+            <span class="tiered-fp-val mono">${fmtArea(bd.a_fp_tiered_um2)}</span>
+          </div>
+          <div class="tiered-fp-bar">
+            ${sramPart > 0 ? `<div class="tiered-fp-seg-sram" style="width:${sramPct.toFixed(1)}%"></div>` : ""}
+            ${logicPart > 0 ? `<div class="tiered-fp-seg-logic" style="width:${logicPct.toFixed(1)}%"></div>` : ""}
+          </div>
+          <div class="tiered-fp-meta mono">
+            <span><span style="color:#38bdf8">●</span> SRAM 分项 (${sramUtil.toFixed(2)}): <strong>${fmtArea(sramPart)}</strong></span>
+            <span><span style="color:#f59e0b">●</span> 逻辑/FF 分项 (${logicUtil.toFixed(2)}): <strong>${fmtArea(logicPart)}</strong></span>
+            <span style="color:var(--text-muted)">旧经验下界: ${fmtArea(a.a_fp_bound_um2)}</span>
+          </div>
+          ${muCompareHtml}
+        </div>
+      `;
+    }
 
     $("#deepdive-area-card").innerHTML = `
       <div class="card-header">
         <div>
           <h3>面积 4-Tier 分解 (Area Breakdown)</h3>
-          <p class="card-desc">A_phys(物理极限) → A_arch(防作弊底线) → A_DC(实测) → A_FP(版图下界)</p>
+          <p class="card-desc">A_phys(物理极限) → A_arch(防作弊底线) → A_DC(实测) → A_FP(版图预估)</p>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <span class="mono" style="font-size:12px;color:var(--accent)">η_total ${fmtPct(a.eta_total)}</span>
@@ -1681,11 +2057,12 @@
         <div class="kv-item" data-tt="理想最优存储介质与最小算子/状态位下的物理下界"><div class="kv-label">Tier-0 物理极限 (A_phys) <span class="help-dot">?</span></div><div class="kv-val mono">${fmtArea(a.a_phys_um2)}</div></div>
         <div class="kv-item" data-tt="锁定当前 SRAM/FF 选型与延迟隐藏深度后的合法下界（防作弊红线）"><div class="kv-label">Tier-1 微架构底线 (A_arch) <span class="help-dot">?</span></div><div class="kv-val mono">${fmtArea(a.a_arch_um2)}</div></div>
         <div class="kv-item" data-tt="85p / 基线 Design Compiler 综合实测面积"><div class="kv-label">Tier-2 DC 综合实测 (A_DC) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--opt-fg)">${fmtArea(a.a_dc_um2)}</div></div>
-        <div class="kv-item" data-tt="max(SRAM LEF / ρ_max, 1.52 × A_DC) 版图占位下界"><div class="kv-label">Tier-3 版图占位下界 (A_FP) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--violet)">${fmtArea(a.a_fp_bound_um2)}</div></div>
+        <div class="kv-item" data-tt="旧经验版图下界 max(SRAM LEF / ρ_max, 1.52 × A_DC)"><div class="kv-label">Tier-3 经验版图下界 (A_FP) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--violet)">${fmtArea(a.a_fp_bound_um2)}</div></div>
         <div class="kv-item" data-tt="η_arch = A_phys / A_arch"><div class="kv-label">架构效率 η_arch <span class="help-dot">?</span></div><div class="kv-val mono">${fmtPct(a.eta_arch)}</div></div>
         <div class="kv-item" data-tt="η_RTL = A_arch / A_DC（芯片版 MFU，>100% 为作弊）"><div class="kv-label">RTL 效率 η_RTL (MFU) <span class="help-dot">?</span></div><div class="kv-val mono" style="color:var(--accent)">${fmtPct(a.eta_rtl)}</div></div>
       </div>
-      ${bdEntries ? `<div class="kv-grid" style="margin-top:10px">${bdEntries}</div>` : ""}
+      ${tieredFpHtml}
+      ${bdEntries ? `<div class="bd-section-label">关键分项明细（悬停可看原始字段名）</div><div class="kv-grid">${bdEntries}</div>` : ""}
     `;
     bindTooltipTargets($("#deepdive-area-card"));
 
@@ -1748,6 +2125,7 @@
           ${t.use_signoff_margin ? "✓ 已扣 300ps 余量 (700ps)" : "纯 1000ps R2R (点击扣 300ps 对照)"}
         </button>
       </div>
+      ${String(t.vt_tier).toUpperCase() === "ULVT" ? `<div class="ulvt-banner">⚠️ 12-10 周会已禁用 ULVT，此处仅作理论极限参考</div>` : ""}
       <div class="timing-split-grid">
         <div class="timing-pane">
           <div class="timing-pane-title">
@@ -1770,8 +2148,10 @@
       </div>
       ${fpBoxHtml}
       <div class="timing-disclaimer">时序受单条长尾路径与跨模块线长支配，<code>T_min,phys</code> 用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。</div>
+      ${renderPolicyStripHtml(true)}
       <div style="margin-top:10px">${flagHtml}</div>
     `;
+    bindTooltipTargets($("#deepdive-timing-card"));
     $$("#dd-vt-toggle .seg-btn", $("#deepdive-timing-card")).forEach((btn) => {
       btn.addEventListener("click", () => applyDeepDiveOverride(m.module_id, { vt_tier: btn.dataset.vt }));
     });
@@ -1782,13 +2162,18 @@
     // Throughput Card
     const tp = m.throughput;
     const metricPills = Object.entries(tp.metrics || {})
-      .map(([k, v]) => `<div class="kv-item"><div class="kv-label mono">${escHtml(k)}</div><div class="kv-val mono" style="font-size:14px">${escHtml(String(v))}</div></div>`)
+      .map(([k, v]) => {
+        const zhLbl = THROUGHPUT_METRIC_LABELS[k] || labelBreakdownKey(k);
+        const valStr = typeof v === "boolean" ? (v ? "开启" : "关闭") : k.includes("ratio") ? `${Number(v).toFixed(2)}×` : String(v);
+        return `<div class="kv-item" title="${escHtml(k)}"><div class="kv-label">${escHtml(zhLbl)}</div><div class="kv-val mono" style="font-size:14px">${escHtml(valStr)}</div></div>`;
+      })
       .join("");
+    const bnZh = BOTTLENECK_LABELS[tp.active_bottleneck] || tp.active_bottleneck || "无";
     $("#deepdive-throughput-card").innerHTML = `
       <div class="card-header">
         <div>
           <h3>吞吐与带宽屋顶 (Throughput / BW)</h3>
-          <p class="card-desc">Active bottleneck: <code>${escHtml(tp.active_bottleneck || "none")}</code></p>
+          <p class="card-desc">当前主瓶颈：<strong title="${escHtml(tp.active_bottleneck || "")}">${escHtml(bnZh)}</strong></p>
         </div>
         <button type="button" class="btn btn-ghost btn-xs" data-open-calc="throughput">怎么算的？</button>
       </div>
@@ -1829,7 +2214,10 @@
     // Derivation Drawer
     const drawer = $("#deepdive-calc-drawer");
     $("#deepdive-calc-subtitle").textContent = `${m.module_id} 当前参数（${t.vt_tier} · ${t.use_signoff_margin ? "扣300ps余量" : "纯1000ps R2R"}）下的白话公式与代入结果`;
-    $("#deepdive-calc-body").innerHTML = renderCalculationsHtml(m.calculations || []);
+    if (opts.openCalcs && opts.highlightGroup) {
+      state.calcFilterGroup = opts.highlightGroup;
+    }
+    renderDeepDiveCalcDrawer(m, opts.highlightGroup || (state.calcFilterGroup === "all" ? null : state.calcFilterGroup));
     if (opts.openCalcs) {
       drawer.open = true;
       if (opts.highlightGroup) openDeepDiveCalcGroup(opts.highlightGroup);
@@ -2621,67 +3009,88 @@
     renderCalc();
   }
 
-  // ---- Cmem: 32 KiB FF Scale (1.055 mm2) vs SRAM Floor (58k um2, 18.3x) vs 1 MiB Data SRAM (1.26 mm2) ----
+  // ---- Cmem: 9R9W Multi-Port Scale Comparison (1RW 57.7k vs 9R9W 2PRF 519k vs FF 1.054 mm²) + 1 MiB Data SRAM ----
   function renderCmemVisual(panel, m) {
-    const bd = m.area.breakdown;
-    const dataSram = bd.data_sram_lef_um2;
-    const scaleFf = bd.scale_ff_actual_um2;
-    const scalePhys = bd.scale_sram_phys_um2;
-    const ratio = bd.scale_ff_over_sram_ratio;
+    const bd = m.area.breakdown || {};
+    const dataSram = Number(bd.data_sram_lef_um2 ?? m.area.a_sram_lef_um2 ?? 1259456);
+    const scaleFf = Number(bd.scale_ff_actual_um2 ?? 1053818.88);
+    const scale1rw = Number(bd.scale_sram_1rw_ideal_um2 ?? 57671.68);
+    const scaleMulti = Number(bd.scale_sram_multiport_um2 ?? bd.scale_sram_phys_um2 ?? 519045.12);
+    const ratio1rw = Number(bd.scale_ff_over_sram_1rw_ratio ?? (scaleFf / Math.max(scale1rw, 1)));
+    const ratioMulti = Number(bd.scale_ff_over_sram_multiport_ratio ?? bd.scale_ff_over_sram_ratio ?? (scaleFf / Math.max(scaleMulti, 1)));
+    const rPorts = bd.scale_read_ports ?? 9;
+    const wPorts = bd.scale_write_ports ?? 9;
+    const repl = bd.scale_multibank_replication ?? 9;
+    const portType = bd.scale_sram_port_type || "2PRF_ERW";
 
     panel.innerHTML = `
       <div class="card-header">
         <div>
-          <h2>Cmem 存储介质错配实证：32 KiB FF vs 58k µm² SRAM 下界 vs 1 MiB Data SRAM</h2>
-          <p class="card-desc">教科书级 <code>ARCH_MISMATCH</code> 交叉验证案例：仅 32 KiB 的 FF 阵列面积直逼容量大 32 倍的 1 MiB Data SRAM</p>
+          <h2>Cmem 32 KiB Scale 阵列三档对比：单口 1RW vs ${rPorts}R${wPorts}W 多口 2PRF vs 实测 FF</h2>
+          <p class="card-desc">计入 ${rPorts}R${wPorts}W 并发端口约束后，FF 与多口 SRAM 的真实面积差距从 ${ratio1rw.toFixed(1)}× 收窄至 <strong>${ratioMulti.toFixed(2)}×</strong>（对照 1 MiB Data SRAM ${fmtArea(dataSram)}）</p>
         </div>
-        <span class="badge badge-ARCH_MISMATCH">${ratio.toFixed(1)}× FF/SRAM 膨胀</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <span class="badge badge-PASS">${rPorts}R${wPorts}W 真实差距 ${ratioMulti.toFixed(2)}×</span>
+          <span class="badge badge-INFO">忽略端口 1RW ${ratio1rw.toFixed(1)}×</span>
+        </div>
       </div>
       <div class="svg-stage" id="cmem-compare-svg"></div>
     `;
 
     const W = 980;
-    const H = 260;
-    const maxUm2 = Math.max(dataSram, scaleFf) * 1.12;
-    const leftM = 230;
-    const barMaxW = 610;
+    const H = 315;
+    const maxUm2 = Math.max(dataSram, scaleFf, scaleMulti) * 1.18;
+    const leftM = 278;
+    const barMaxW = 540;
     const wOf = (v) => (v / maxUm2) * barMaxW;
 
     const bars = [
       {
-        y: 38,
-        label: "1 MiB Data SRAM (64× 1024×138b)",
+        y: 26,
+        label: "1 MiB Data SRAM (参考基准)",
         val: dataSram,
         color: "#38bdf8",
-        tag: "1,024 KiB · 0.15 µm²/bit",
+        tag: "64× 1024×138b · 1,024 KiB · 0.15 µm²/b",
+        note: "1.26 mm²",
       },
       {
-        y: 108,
-        label: "32 KiB Scale FF (实测 8× 1024×32b)",
+        y: 90,
+        label: "32 KiB Scale FF 实测 (当前方案)",
         val: scaleFf,
         color: "#f43f5e",
-        tag: `32 KiB · 4.02 µm²/bit (${ratio.toFixed(1)}× SRAM 下界!)`,
+        tag: `8× 1024×32b · 4.02 µm²/b (${ratioMulti.toFixed(2)}× 多口 / ${ratio1rw.toFixed(1)}× 1RW)`,
+        note: fmtArea(scaleFf),
       },
       {
-        y: 178,
-        label: "32 KiB Scale SRAM 物理下界",
-        val: scalePhys,
+        y: 154,
+        label: `32 KiB ${rPorts}R${wPorts}W 多Bank ${portType} 物理可行`,
+        val: scaleMulti,
+        color: "#f59e0b",
+        tag: `${repl}× 复制支撑 9 路并发读 · 乐观多口下界 (${ratioMulti.toFixed(2)}× 差距)`,
+        note: fmtArea(scaleMulti),
+      },
+      {
+        y: 218,
+        label: "32 KiB 单口 1RW 理论极限 (忽略 9R9W)",
+        val: scale1rw,
         color: "#10b981",
-        tag: "32 KiB · 0.22 µm²/bit (替换可省 ~1.00 mm²)",
+        tag: `0.22 µm²/b · 未计入多口冲突 (${ratio1rw.toFixed(1)}× 不公平对比)`,
+        note: fmtArea(scale1rw),
       },
     ];
 
     let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
     bars.forEach((b) => {
-      const bw = Math.max(8, wOf(b.val));
-      svg += `<text x="${leftM - 14}" y="${b.y + 16}" text-anchor="end" font-size="12" font-weight="700" fill="var(--text)">${b.label}</text>`;
-      svg += `<text x="${leftM - 14}" y="${b.y + 33}" text-anchor="end" font-size="10.5" font-family="ui-monospace,monospace" fill="var(--text-muted)">${b.tag}</text>`;
-      svg += `<rect x="${leftM}" y="${b.y + 4}" width="${barMaxW}" height="30" rx="6" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
-      svg += `<rect x="${leftM}" y="${b.y + 4}" width="${bw.toFixed(1)}" height="30" rx="6" fill="${b.color}" opacity="0.88"/>`;
-      svg += `<text x="${(leftM + bw + 10).toFixed(1)}" y="${b.y + 24}" font-size="13" font-family="ui-monospace,monospace" font-weight="700" fill="${b.color}">${fmtArea(b.val)}</text>`;
+      const bw = Math.max(10, wOf(b.val));
+      svg += `<text x="${leftM - 14}" y="${b.y + 16}" text-anchor="end" font-size="12" font-weight="700" fill="var(--text)">${escHtml(b.label)}</text>`;
+      svg += `<text x="${leftM - 14}" y="${b.y + 33}" text-anchor="end" font-size="10.2" font-family="ui-monospace,monospace" fill="var(--text-muted)">${escHtml(b.tag)}</text>`;
+      svg += `<rect x="${leftM}" y="${b.y + 4}" width="${barMaxW}" height="28" rx="6" fill="var(--bg-subtle)" stroke="var(--border)"/>`;
+      svg += `<rect x="${leftM}" y="${b.y + 4}" width="${bw.toFixed(1)}" height="28" rx="6" fill="${b.color}" opacity="0.88"/>`;
+      svg += `<text x="${(leftM + bw + 10).toFixed(1)}" y="${b.y + 23}" font-size="12.5" font-family="ui-monospace,monospace" font-weight="700" fill="${b.color}">${escHtml(b.note)}</text>`;
     });
 
-    svg += `<text x="${leftM}" y="242" font-size="11.5" fill="var(--text-secondary)">结论：1024-deep 阵列采用 FF 实现会因译码/多路选择树引入 4.02 µm²/bit 的面积爆炸，换用紧凑 SRAM 可立省 ~997k µm²。</text>`;
+    svg += `<rect x="20" y="270" width="${W - 40}" height="32" rx="8" fill="var(--opt-bg)" stroke="var(--opt-bd)"/>`;
+    svg += `<text x="34" y="290" font-size="11.5" font-weight="600" fill="var(--opt-fg)">结论：忽略端口拿 1RW (57.7k) 对比 FF (1.05 mm²) 存在 18.3× 假象；满足 ${rPorts}R${wPorts}W 需 ${repl}× ${portType} (${fmtArea(scaleMulti)})，真实差距 ${ratioMulti.toFixed(2)}×，先降端口再换 SRAM。</text>`;
     svg += `</svg>`;
     $("#cmem-compare-svg", panel).innerHTML = svg;
   }
@@ -2758,6 +3167,8 @@
     $("#sb-levels").value = overrides?.logic_levels !== undefined ? (overrides.logic_levels ?? "") : (modCfg.actuals.logic_levels ?? "");
     $("#sb-vt").value = overrides?.vt_tier ?? modCfg.actuals.vt_tier ?? "SVT";
     $("#sb-margin").value = String(overrides?.use_signoff_margin ?? modCfg.actuals.use_signoff_margin ?? false);
+    const sbUlvtWarn = $("#sb-ulvt-warning");
+    if (sbUlvtWarn) sbUlvtWarn.hidden = $("#sb-vt").value !== "ULVT";
 
     $("#sb-baseline-hint").textContent = `Baseline A_DC=${fmtArea(baseEval.area.a_dc_um2)} · A_arch=${fmtArea(baseEval.area.a_arch_um2)}`;
 
@@ -3213,10 +3624,15 @@
       ],
     },
     {
-      group: "Floorplan 与功耗锚点",
+      group: "Floorplan 分层 PR 与工程红线锚点",
       items: [
-        ["fp_inflation", "×", "DC 综合面积到 Floorplan 面积的经验膨胀下界"],
+        ["fp_inflation", "×", "旧版 DC 综合面积到 Floorplan 面积的统一经验膨胀下界"],
         ["sram_lef_fill_max", "ratio", "单 tile 内 SRAM LEF Macro 最大可布放填充率"],
+        ["pr_util_sram_regular", "ratio", "常规 SRAM 宏后端 PR 利用率折算（/0.70 = 1.43×）"],
+        ["pr_util_sram_strip", "ratio", "浅窄条状 SRAM 宏（如 VU/RVCore）后端 PR 利用率折算（/0.60 = 1.67×）"],
+        ["pr_util_logic_ff", "ratio", "标准单元逻辑 + FF + Buffer Tree 后端 PR 利用率折算（/0.55 = 1.82×）"],
+        ["fanout_buffer_tree_threshold", "fanout", "后端单级驱动推荐 < 24；扇出超过该阈值将插入多级 Buffer 树引发面积膨胀"],
+        ["ulvt_policy", "policy", "12-10 周会工艺策略：ULVT 禁用（FORBIDDEN），仅作理论极限参考"],
         ["dte_power_anchor_mw", "mW", "DTE 85p 实测功耗锚点 (93.54mW 动态 + 0.096mW 静态)"],
       ],
     },
@@ -3224,6 +3640,10 @@
 
   function renderTechTab(filter = "") {
     const tech = state.config.tech_lib;
+    const policyCard = $("#tech-policy-strip");
+    if (policyCard) {
+      policyCard.innerHTML = renderPolicyStripHtml(false);
+    }
     const q = filter.trim().toLowerCase();
     const container = $("#tech-tables-container");
     const groupsHtml = TECH_CATALOG.map((g) => {
@@ -3356,6 +3776,10 @@
       $("#sandbox-form").dataset.extraOverrides = "{}";
       populateSandboxForm(e.target.value);
       runSandboxCheck();
+    });
+    $("#sb-vt").addEventListener("change", (e) => {
+      const warn = $("#sb-ulvt-warning");
+      if (warn) warn.hidden = e.target.value !== "ULVT";
     });
     $("#btn-sandbox-reset").addEventListener("click", () => {
       $("#sandbox-form").dataset.extraOverrides = "{}";
