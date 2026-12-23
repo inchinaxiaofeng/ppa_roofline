@@ -61,11 +61,28 @@ class TestBachCoreCalibration(unittest.TestCase):
     def test_rvcore_calibration(self) -> None:
         rv = self.by_id["RVCore"]
         self.assertAlmostEqual(rv.area.a_phys_um2 / 1e3, 33.69, places=1)
-        self.assertAlmostEqual(rv.area.a_arch_um2 / 1e3, 47.90, places=1)
+        self.assertAlmostEqual(rv.area.a_arch_um2 / 1e3, 47.96, places=2)
         self.assertAlmostEqual(rv.area.a_dc_um2 / 1e3, 53.8, places=1)
-        self.assertAlmostEqual(rv.area.eta_arch, 0.7034, places=3)
-        self.assertAlmostEqual(rv.area.eta_rtl, 0.8904, places=3)
+        self.assertAlmostEqual(rv.area.eta_arch, 0.7025, places=3)
+        self.assertAlmostEqual(rv.area.eta_rtl, 0.8915, places=3)
         self.assertAlmostEqual(rv.area.eta_total, 0.6263, places=3)
+        bd = rv.area.breakdown
+        self.assertAlmostEqual(bd["a_logic_ff_phys_um2"], 2079.68, places=2)
+        self.assertAlmostEqual(bd["a_logic_comb_phys_um2"], 13920.0, places=2)
+        self.assertAlmostEqual(bd["a_logic_ff_arch_um2"], 5369.92, places=2)
+        self.assertAlmostEqual(bd["a_logic_comb_arch_um2"], 17690.0, places=2)
+        self.assertAlmostEqual(bd["a_logic_phys_um2"], 15999.68, places=2)
+        self.assertAlmostEqual(bd["a_logic_arch_um2"], 23059.92, places=2)
+        self.assertAlmostEqual(bd["a_logic_dc_um2"], 28896.0, places=2)
+        calcs_text = " ".join(
+            f"{c['title']} {c['formula']} {c['inputs']} {c['result']} {c['explain']}"
+            for c in rv.calculations
+        )
+        self.assertNotIn("+ 16k", calcs_text)
+        self.assertNotIn("+ 23k", calcs_text)
+        self.assertIn("0.97", calcs_text)
+        self.assertIn("0.29", calcs_text)
+        self.assertIn("LSU", calcs_text)
         self.assertEqual(rv.guardrail.status, "PASS")
         self.assertEqual(rv.timing.t_eff_ps, 400.0)
         self.assertEqual(rv.timing.l_min_info, 16)

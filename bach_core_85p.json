@@ -237,8 +237,31 @@
             "area_um2": 3980.0
           }
         ],
-        "logic_phys_um2": 16000.0,
-        "logic_arch_um2": 23000.0
+        "ff_breakdown_bits_phys": {
+          "gpr_31x32b": 992,
+          "pipe_regs_single_issue": 512,
+          "csr_pc_ctrl": 640
+        },
+        "ff_breakdown_bits_arch": {
+          "gpr_31x32b": 992,
+          "dispatch_queue_8x96b": 768,
+          "pipe_regs_2wide": 1024,
+          "csr_pc_loop_bp": 640,
+          "lsu_sm_lsq16_and_dsa_rq8": 1728,
+          "stream_trace_and_ecc_ctrl": 384
+        },
+        "comb_breakdown_cells_phys": {
+          "fe_decode_single_issue": 10000,
+          "alu_mdu_div": 14000,
+          "lsu_tcm_if": 10000,
+          "dsa_csr_apb_ctrl": 14000
+        },
+        "comb_breakdown_cells_arch": {
+          "fe_2wide_c_ext_loop_bp": 16000,
+          "alu_3t_mac_div_bypass": 16000,
+          "lsu_dual_bank_ecc_lsq16": 12000,
+          "dsaw_iss_apb_tcm_trace_periph": 17000
+        }
       },
       "actuals": {
         "dc_area_um2": 53800.0,

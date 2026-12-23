@@ -8,7 +8,7 @@
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
 | **TS** | `scheduler` | `SVT` | 34.2k µm² | 57.8k µm² | 118.1k µm² | 179.5k µm² | 59.1% | **48.9%** | 28.9% | R2R -100.0 / IO -310.0 ps / 49L | 547ps SS / 16L (3.06×) | `OPTIMIZE_HIGH` |
 | **DTE** | `dma` | `SVT` | 246.2k µm² | 724.7k µm² | 777.4k µm² | 1.18 mm² | 34.0% | **93.2%** | 31.7% | R2R 0.0 / IO -500.0 ps / 24L | 474ps SS / 13L (1.85×) | `ARCH_MISMATCH` |
-| **RVCore** | `scalar_core` | `SVT` | 33.7k µm² | 47.9k µm² | 53.8k µm² | 81.8k µm² | 70.3% | **89.0%** | 62.6% | R2R -65.0 / IO -692.4 ps / 36L | 546ps SS / 16L (2.25×) | `PASS` |
+| **RVCore** | `scalar_core` | `SVT` | 33.7k µm² | 48.0k µm² | 53.8k µm² | 81.8k µm² | 70.2% | **89.1%** | 62.6% | R2R -65.0 / IO -692.4 ps / 36L | 546ps SS / 16L (2.25×) | `PASS` |
 | **VU** | `vector_dsa` | `SVT` | 446.0k µm² | 658.2k µm² | 1.01 mm² | 1.54 mm² | 67.8% | **65.1%** | 44.1% | R2R -392.0 / IO — ps / 30L | 623ps SS / 18L (1.67×) | `PASS` |
 | **MU** | `matrix_dsa` | `SVT` | 34.62 mm² | 42.58 mm² | 44.87 mm² | 70.56 mm² | 81.3% | **94.9%** | 77.1% | — / — | 543ps SS / 10L | `PASS` |
 | &nbsp;&nbsp;↳ **MU (Logic-only)** | `non-SRAM` | `SVT` | 2.91 mm² | 5.38 mm² | 7.67 mm² | — | 54.1% | **70.1%** | **37.9%** | — | — | `OPTIMIZE_LOGIC` |
@@ -44,7 +44,7 @@
 - **Warnings**: out_buf_depth=32 is 1 entry below ideal 33 (causes ~3% Mmem read BW loss: 248.24 vs 256 B/T); R2R_vs_BOUNDARY_GAP (R2R=0.0 ps vs IO/Boundary=-500.0 ps); SS600_WNS_ALERT (-500.0 ps)
 - **Derivation Summary**:
   - `Little's Law 最小延迟隐藏缓存`: D_in,min = 23 + n_rv；D_out,min = R_mem + 3；容量 = (4×D_in + 4×D_out)×256B → **物理最小 57 KiB / 微架构配置 64 KiB** (单通道必须兜住从指令下发到数据排空的全程在途拍数，直接砍深度会造成单流满速冒泡作弊。)
-  - `Payload 存储介质与四层面积`: A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算 → **A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)** (FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。)
+  - `Payload 存储介质、控制 FF / Xbar 拆解与四层面积`: A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算 → **A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)** (FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。)
   - `6 条带宽天花板取最小值`: Θ = min(端口峰值, TaskQ流水, 写Outstanding, OutCh缓存, TX Credit, RV派发) → **16KB Mmem=248.24 B/T；4KB Mmem=146.3 B/T** (大包卡在 wostd=32/OutCh=32（相对 256 B/T 损 3%）；4KB 小包卡在 InCh TaskQ=2 占线周期。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=0.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=-500.0 ps** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
@@ -60,20 +60,22 @@
   | `inch_taskq2_4kb_mmem` | **146.29** | `taskq_pipe` |
 
 ### RVCore — RVCore (Scalar Control Core, per-core) (`u_dte/vu/mu_rv_core`)
-- **Guardrail**: `PASS` (`legal=True`) — Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%)
-- **Area Roofline**: $A_{\text{phys}}$ = 33.7k µm², $A_{\text{arch}}$ = 47.9k µm², $A_{\text{DC}}$ = 53.8k µm², $A_{\text{FP,bound}}$ = 81.8k µm², $A_{\text{FP,tiered}}$ = 94.0k µm² ($\eta_{\text{arch}}$ = 70.3%, $\eta_{\text{RTL}}$ = 89.0%, $\eta_{\text{total}}$ = 62.6%)
+- **Guardrail**: `PASS` (`legal=True`) — Legal implementation within Tier-1 guardrail (eta_rtl=89.2%, eta_arch=70.2%)
+- **Area Roofline**: $A_{\text{phys}}$ = 33.7k µm², $A_{\text{arch}}$ = 48.0k µm², $A_{\text{DC}}$ = 53.8k µm², $A_{\text{FP,bound}}$ = 81.8k µm², $A_{\text{FP,tiered}}$ = 94.0k µm² ($\eta_{\text{arch}}$ = 70.2%, $\eta_{\text{RTL}}$ = 89.1%, $\eta_{\text{total}}$ = 62.6%)
 - **Throughput / BW Roofline**: Single-thread DSAW dispatch (7KB pkt, 20 writes): ideal 286.7 B/T (25T), real FW w/o WB bypass 103.9 B/T (69T vs <= 28T for 256 B/T).
 - **Timing Ceiling (`SVT`, 30 ps/L)**: Active $T_{\text{eff}}$ = 400 ps ($L_{\max}$ ≈ 13.3L) | R2R = 1000 ps (33.3L, WNS -65.0 ps; w/ 300ps margin: 700 ps / 23.3L) | IO = 400 ps (13.3L, WNS -692.4 ps) | $f_{\max}$ = 0.59 GHz | Flags: SEVERE_WNS (-692.4 ps < -300 ps gate), R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps), DEEP_LOGIC_LEVELS (36 > safe 13.3), IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps), PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=546.1 ps > IO T_eff=400 ps; registering IO boundary mandatory)
 - **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **16L** (32b前缀加法(6) + 32项RF读(5) + 2发射译码/旁路/DTCM选择(5)) | $T_{\min,\text{phys}}$ = **546.1 ps** SS / **318.5 ps** TT ($f_{\max,\text{phys}}$ = 1.83 GHz, $t_{\text{wire}}$ = 6.1 ps SS) | Depth Bloat = **2.25×** | $\eta_{\text{timing,R2R}}$ = **51.3%**
 - **Warnings**: SEVERE_WNS (-692.4 ps < -300 ps gate); R2R_vs_BOUNDARY_GAP (R2R=-65.0 ps vs IO/Boundary=-692.4 ps); DEEP_LOGIC_LEVELS (36 > safe 13.3); IO_BOUNDARY_CLIFF (IO=500 ps leaves T_eff=400 ps); PHYS_TIMING_EXCEEDS_IO_WINDOW (T_min_phys=546.1 ps > IO T_eff=400 ps; registering IO boundary mandatory)
 - **Derivation Summary**:
-  - `TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）`: A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180 → **A_sram_lef=24.9k µm²（占 DC 46.3%），物理下界=17.7k µm²** (8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。)
-  - `标量核逻辑 + SRAM 四层总面积`: A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k → **A_phys=33.7k µm², A_arch=47.9k µm², η_RTL=89.0%（分档PR=94.0k µm², strip SRAM/0.60 + 逻辑/0.55）** (单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐；小宏按 strip 0.60 利用率折算 PR。)
+  - `TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）`: A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180 → **A_sram_lef=24.9k µm²（占 DC 46.3%），合并大宏极限=17.7k µm²** (8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。)
+  - `核内与外围触发器（FF）面积（自底向上逐项拆解）`: A_ff = Σ(子块 FF bits) × a_ff_gated(0.97 µm²/bit) → **物理 2.1k µm² / 微架构 5.4k µm²** (把 31×32b 通用寄存器堆、8 项 Dispatch Queue、双发射流水级、LSU 16 项 LSQ + DSA 8 项 RQ 及 Trace/ECC 控制寄存器按实际 bit 数乘 0.97 µm²/bit 精确求和。)
+  - `核内与外围组合逻辑面积（自底向上 + 实测锚点）`: A_comb = Σ(子块标准单元数) × a_comb(0.29 µm²/cell) → **物理 13.9k µm² / 微架构 17.7k µm²（核内+外围逻辑合计：物理 16.0k µm² / 微架构 23.1k µm²）** (实测子模块 DC 锚点对照：LSU 实测 4.3k µm²（~11k cells）、u_stream 实测 1.3k µm²；四组组合子块合计与实测逻辑 28.9k µm² 留有合理综合裕量。)
+  - `四层总面积汇总（SRAM + 核内与外围逻辑）`: A_phys = A_sram_phys + (A_ff_phys + A_comb_phys)；A_arch = A_sram_lef + (A_ff_arch + A_comb_arch) → **A_phys=33.7k µm², A_arch=48.0k µm², η_RTL=89.2%（分档PR=94.0k µm², strip SRAM/0.60 + 逻辑/0.55）** (单核 53.8k µm²（SRAM 24.9k + 实测逻辑 28.9k）已非常紧凑，面积不是主要矛盾，核心抓手在 IO 边界时序与派发吞吐。)
   - `单线程 DSAW 指令派发上限`: Θ_RV = Packet_Bytes / (T_setup + c_wr × n_writes) → **当前固件 103.9 B/T（需 ≤28T 才喂满 256 B/T）** (无 WB 旁路时 3.2 拍/写会拖慢 DTE；加写回旁路或模板化写可降到 1.0 拍/写（286.7 B/T）。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-65.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=400ps (L_max,IO=13.3级), IO/全局 WNS=-692.4 ps** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
   - `第一性原理时序下界 (first_principles_timing: L_min_info & T_min_phys)`: T_min,phys = max(t_clkq+su + L_min_info × t_gate + t_wire, t_SRAM_floor + 0.5×L_min_info × t_gate + t_wire) → **T_min,phys=546.1ps SS / 318.5ps TT (f_max,phys=1.83 GHz · 级数膨胀 2.25× · η_timing,R2R=51.3%)** (从信息论最少组合树深度（扇入/位宽对数下界）、触发器 clk-q+setup、sqrt(A_arch) 线长及 SRAM 宏底线推导理论 R2R 下界。 4KB ITCM + 8KB DTCM 含 SRAM 宏访问（未打拍直读受 720ps SS / 420ps TT 宏底线约束）。由于芯片主频受单条长尾关键路径与跨模块线长支配，T_min,phys 仅用作 R2R 理论下界与级数膨胀标尺，不作精确 WNS 预测。)
-  - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **PASS（合法通过）** (Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%))
+  - `四档防作弊护栏判定`: 若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH → **PASS（合法通过）** (Legal implementation within Tier-1 guardrail (eta_rtl=89.2%, eta_arch=70.2%))
 
 ### VU — VU (Vector Unit DSA) (`u_vu_dsa`)
 - **Guardrail**: `PASS` (`legal=True`) — Legal implementation within Tier-1 guardrail (eta_rtl=65.1%, eta_arch=67.8%)
@@ -84,7 +86,7 @@
 - **Warnings**: SEVERE_WNS (-392.0 ps < -300 ps gate); VU_6T_UNCONVERGED (9T convergence adds +35% area)
 - **Derivation Summary**:
   - `向量寄存器堆 VRF + MRF (64KB + 4KB)`: A_sram_lef = 32×VRF(3,922) + 4×MRF(2,674)；A_sram_phys = bits × a_sram_med → **A_sram_lef=136.2k µm² vs 物理下界 83.6k µm²** (36 颗窄小 SRAM 宏支撑 1024b 向量并行读写，付出约 52.6k µm² 多 Bank 外围开销。)
-  - `5 条向量算子流水线 + 格式控制`: A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt → **A_phys=446.0k µm², A_arch=658.2k µm², 6T DC=1.01 mm² (η_RTL=65.1%, 分档PR=1.82 mm²)** (算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%；36 颗窄条宏按 strip 0.60 + 逻辑 0.55 折算 PR。)
+  - `5 条向量算子流水线 + 格式控制（实测子模块锚定）`: A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Mux → **A_phys=446.0k µm², A_arch=658.2k µm², 6T DC=1.01 mm² (η_RTL=65.1%, 分档PR=1.82 mm²)** (算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%；36 颗窄条宏按 strip 0.60 + 逻辑 0.55 折算 PR。)
   - `计算-访存脊点 AI_ridge`: AI_ridge = 峰值算力 (GOPS) / Cmem 单向带宽 (GB/s) → **AI_ridge = 0.25 (FP32) / 0.50 (BF16) Ops/Byte** (VecADD/TopK 等低算术强度算子卡在 128 GB/s 带宽墙，须通过算子融合跨过脊点。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-392.0 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
@@ -100,7 +102,7 @@
 - **Warnings**: Non-SRAM logic efficiency is low (eta_logic_total=37.9%, eta_logic_rtl=70.1%); DW_fifo accounts for ~42% of HAPPA logic
 - **Derivation Summary**:
   - `36 MiB Mmem SRAM LEF、后端宏填充墙与分档 PR 对照`: A_FP,bound = max(A_sram_lef / ρ_max, 1.52 × A_DC)；A_FP,tiered = A_sram/0.70 + A_logic/0.55 → **A_FP,bound = 70.56 mm²（8.4×8.4 mm） | 分档 PR = 67.10 mm²（与 Jeffrey 70.56 mm² 实测吻合度 ~95.1%）** (36 MiB SRAM 已逼近 12nm 物理极限，16×4x Tile 的 52.7% 宏填充率壁垒直接锁死后端最小占地；按 12-22 后端分档规则（大宏 /0.70 + 逻辑 /0.55）估算得 67.10 mm²，与 70.56 mm² 真实 Floorplan 高度吻合。)
-  - `非 SRAM 纯逻辑效率剥离（含 DW_fifo 42%）`: η_logic_total = A_logic_phys / A_logic_dc；η_logic_RTL = A_logic_arch / A_logic_dc → **η_logic_RTL=70.1%, η_logic_total=37.9%（整体表观 η_total=77.1%）** (大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%，DW_fifo 是头号压缩靶点。)
+  - `非 SRAM 纯逻辑效率剥离（含控制锚点与 128×DW_fifo）`: η_logic_total = A_logic_phys / A_logic_dc；η_logic_RTL = A_logic_arch / A_logic_dc → **η_logic_RTL=70.1%, η_logic_total=37.9%（整体表观 η_total=77.1%）** (大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%；其中 128 颗 DW_fifo_s1_sf 实测占 1.29 mm²（占 HAPPA 逻辑 ~42%），是头号压缩靶点。)
   - `Batch=1 LLM Decode 精确 Ridge 对齐`: 所需权重带宽 = MAC/T × weight_bytes 与 Mmem 8,192 B/T 比对 → **三档精度均为 100% 精确 Ridge 匹配（8.19 / 16.38 / 32.77 TOPS）** (MAC 算力墙与 8 TB/s Mmem 带宽墙在 Batch=1 时精准交汇；Cmem 最小原语仅耗 0.50T 读 / 0.50T 写。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=—** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)
@@ -121,7 +123,7 @@
 - **First-Principles Timing Lower Bound**: $L_{\min,\text{info}}$ = **9L** (⌈log₂(8Bank)⌉=3 + ECC异或树(4) + 数据/Scale选通(2)) | $T_{\min,\text{phys}}$ = **897.6 ps** SS / **523.1 ps** TT ($f_{\max,\text{phys}}$ = 1.11 GHz, $t_{\text{wire}}$ = 42.6 ps SS) | Depth Bloat = **2.67×** | $\eta_{\text{timing,R2R}}$ = **86.9%**
 - **Warnings**: Scale array requires 9R9W (9x 2PRF_ERW optimistic floor=519.0k µm²), narrowing FF-vs-SRAM gap from 18.3x (unfair 1RW) to 2.03x; port/banking reduction is prerequisite before FF->SRAM swap; MINOR_WNS (-32.8 ps)
 - **Derivation Summary**:
-  - `1 MiB Data SRAM vs 32 KiB Scale FF（9R9W 多口约束修正）`: 1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；膨胀倍数 = Scale_FF / 端口可行下界 → **端口可行 A_phys=1.98 mm² (η_total=77.5%, η_arch=85.4%)；忽略端口 1RW 下界=1.52 mm²** (不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 18.3×，但实际需求是 9R9W：单靠 9 份 2PRF_ERW 复制支撑 9 路并发读已达 519.0k µm²（同 Bank 9 路并发写还需分 Bank/LVT，故 9× 2PRF 已是多口 SRAM 乐观下界），FF 与端口可行 SRAM 的真实差距收窄至 ~2.03×；分档 PR 估算=4.15 mm²（Data SRAM/0.70 + Logic&FF/0.55）。)
+  - `1 MiB Data SRAM vs 32 KiB Scale FF（9R9W 多口约束 + 接口控制锚点）`: 1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；A_phys = Data_SRAM_phys + Scale_多口下界 + ctrl_arb(200k) → **端口可行 A_phys=1.98 mm² (η_total=77.5%, η_arch=85.4%)；忽略端口 1RW 下界=1.52 mm²** (不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 18.3×，但实际需求是 9R9W：单靠 9 份 2PRF_ERW 复制支撑 9 路并发读已达 519.0k µm²（同 Bank 9 路并发写还需分 Bank/LVT，故 9× 2PRF 已是多口 SRAM 乐观下界），FF 与端口可行 SRAM 的真实差距收窄至 ~2.03×；分档 PR 估算=4.15 mm²（Data SRAM/0.70 + Logic&FF/0.55）。)
   - `存储子系统端口约束与容量参考`: Data SRAM 64×1024×138b + Scale 8×1024×32b（9R9W） → **端口可行倍率 2.03×（1RW 理想对照 18.3×）** (说明多口需求会显著抬升 SRAM 物理底线：若要从 FF 迁回 SRAM 获得大面积收益，必须先通过架构分 Bank/调度压低并发端口数。)
   - `R2R 寄存器间路径预算（SVT · 纯 1000 ps（未扣余量））`: T_eff,R2R = T_clk - margin；L_max,R2R = T_eff,R2R / t_gate(VT) → **T_eff,R2R=1000ps, L_max=33.3级, R2R WNS=-32.8 ps** (默认按纯 1000 ps 周期算内部寄存器间安全级数上限，并保留扣 300 ps 余量对照与 SVT/LVT/ULVT 换算。)
   - `IO / 边界路径 vs 全局时序对比`: T_eff,IO = T_clk - T_io - T_su；L_max,IO = T_eff,IO / t_gate → **T_eff,IO=700ps (L_max,IO=23.3级), IO/全局 WNS=—** (把模块内部 R2R 与外部边界 IO 约束拆开看，避免边界紧约束掩盖内部真实逻辑深度。)

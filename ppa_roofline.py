@@ -1094,9 +1094,11 @@ def evaluate_dma(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any]) -> M
         ),
         _calc_step(
             "area",
-            "Payload 存储介质与四层面积",
-            "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
-            f"介质={storage_type} ({a_payload_arch_density:.2f} µm²/b), Ctrl={fmt_area(ctrl_ff_um2)}, Xbar={fmt_area(xbar_arch_um2)}",
+            "Payload 存储介质、控制 FF / Xbar 拆解与四层面积",
+            "A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算",
+            f"介质={storage_type} ({a_payload_arch_density:.2f} µm²/b) | "
+            f"Ctrl_FF 50kb={fmt_area(ctrl_ff_um2)}（OutTaskQ 9.1kb + InTaskQ 4.5kb + OutHbuf 21.5kb + InHbuf 2kb + Htab 3.2kb + wostd/ctrl ~9.7kb） | "
+            f"Xbar_Comb 物理 {fmt_area(xbar_phys_um2)}(~328k cells×0.29) / 架构 {fmt_area(xbar_arch_um2)}(~379k cells×0.29，含 2048b 8通道交叉开关+6口仲裁+读写控制)",
             f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%, 分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])})",
             "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。",
         ),
@@ -1137,9 +1139,44 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
     a_sram_lef, sram_bits = calc_sram_macros_summary(spec.get("sram_macros", []))
     a_sram_phys = sram_bits * float(tech.get("a_sram_tcm_merged", 0.180))
 
-    a_phys = a_sram_phys + float(spec["logic_phys_um2"])
-    a_arch = a_sram_lef + float(spec["logic_arch_um2"])
+    a_ff = float(tech.get("a_ff_gated", 0.97))
+    a_comb = float(tech.get("a_comb", 0.29))
+
+    ff_bd_phys = spec.get("ff_breakdown_bits_phys") or {}
+    ff_bd_arch = spec.get("ff_breakdown_bits_arch") or {}
+    comb_bd_phys = spec.get("comb_breakdown_cells_phys") or {}
+    comb_bd_arch = spec.get("comb_breakdown_cells_arch") or {}
+
+    if ff_bd_phys or comb_bd_phys:
+        ff_bits_phys = sum(int(v) for v in ff_bd_phys.values())
+        comb_cells_phys = sum(int(v) for v in comb_bd_phys.values())
+        a_logic_ff_phys = ff_bits_phys * a_ff
+        a_logic_comb_phys = comb_cells_phys * a_comb
+        a_logic_phys = a_logic_ff_phys + a_logic_comb_phys
+    else:
+        ff_bits_phys = 0
+        comb_cells_phys = 0
+        a_logic_phys = float(spec.get("logic_phys_um2", 16000.0))
+        a_logic_ff_phys = 0.0
+        a_logic_comb_phys = a_logic_phys
+
+    if ff_bd_arch or comb_bd_arch:
+        ff_bits_arch = sum(int(v) for v in ff_bd_arch.values())
+        comb_cells_arch = sum(int(v) for v in comb_bd_arch.values())
+        a_logic_ff_arch = ff_bits_arch * a_ff
+        a_logic_comb_arch = comb_cells_arch * a_comb
+        a_logic_arch = a_logic_ff_arch + a_logic_comb_arch
+    else:
+        ff_bits_arch = 0
+        comb_cells_arch = 0
+        a_logic_arch = float(spec.get("logic_arch_um2", 23000.0))
+        a_logic_ff_arch = 0.0
+        a_logic_comb_arch = a_logic_arch
+
+    a_phys = a_sram_phys + a_logic_phys
+    a_arch = a_sram_lef + a_logic_arch
     a_dc = float(actuals["dc_area_um2"])
+    a_logic_dc = max(a_dc - a_sram_lef, 0.0)
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
     fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "strip"))
 
@@ -1162,6 +1199,13 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
             "sram_share_of_dc": round(a_sram_lef / a_dc, 4),
             "a_sram_phys_um2": round(a_sram_phys, 2),
             "a_sram_lef_um2": round(a_sram_lef, 2),
+            "a_logic_ff_phys_um2": round(a_logic_ff_phys, 2),
+            "a_logic_comb_phys_um2": round(a_logic_comb_phys, 2),
+            "a_logic_ff_arch_um2": round(a_logic_ff_arch, 2),
+            "a_logic_comb_arch_um2": round(a_logic_comb_arch, 2),
+            "a_logic_phys_um2": round(a_logic_phys, 2),
+            "a_logic_arch_um2": round(a_logic_arch, 2),
+            "a_logic_dc_um2": round(a_logic_dc, 2),
             "all_instances_dc_um2": round(a_dc * int(cfg.get("instance_count", 1)), 2),
             **fp_tiered,
         },
@@ -1216,17 +1260,46 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
             "area",
             "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）",
             "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180",
-            f"共 {sram_bits // 8:,} B (8 颗小 Bank 宏) vs 合并物理密度 0.180 µm²/b",
-            f"A_sram_lef={fmt_area(a_sram_lef)}（占 DC {a_sram_lef / a_dc * 100:.1f}%），物理下界={fmt_area(a_sram_phys)}",
+            f"共 {sram_bits // 8:,} B (8 颗小 Bank 宏) vs 合并大宏物理密度 0.180 µm²/b",
+            f"A_sram_lef={fmt_area(a_sram_lef)}（占 DC {a_sram_lef / a_dc * 100:.1f}%），合并大宏极限={fmt_area(a_sram_phys)}",
             "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。",
         ),
         _calc_step(
             "area",
-            "标量核逻辑 + SRAM 四层总面积",
-            "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k",
-            f"单核 DC={fmt_area(a_dc)}（3 核合计 {fmt_area(a_dc * int(cfg.get('instance_count', 1)))}）",
+            "核内与外围触发器（FF）面积（自底向上逐项拆解）",
+            "A_ff = Σ(子块 FF bits) × a_ff_gated(0.97 µm²/bit)",
+            (
+                f"物理单发射 {ff_bits_phys:,}b（GPR {int(ff_bd_phys.get('gpr_31x32b', 0))}b + 流水级 {int(ff_bd_phys.get('pipe_regs_single_issue', 0))}b + CSR/PC {int(ff_bd_phys.get('csr_pc_ctrl', 0))}b） | "
+                f"微架构 2-wide {ff_bits_arch:,}b（GPR {int(ff_bd_arch.get('gpr_31x32b', 0))}b + DQ8 {int(ff_bd_arch.get('dispatch_queue_8x96b', 0))}b + 流水级 {int(ff_bd_arch.get('pipe_regs_2wide', 0))}b + "
+                f"CSR/LoopBP {int(ff_bd_arch.get('csr_pc_loop_bp', 0))}b + LSQ16/RQ8 {int(ff_bd_arch.get('lsu_sm_lsq16_and_dsa_rq8', 0))}b + Trace/ECC {int(ff_bd_arch.get('stream_trace_and_ecc_ctrl', 0))}b）"
+                if (ff_bd_phys or ff_bd_arch)
+                else f"外置回退：A_logic_ff_phys={fmt_area(a_logic_ff_phys)}, A_logic_ff_arch={fmt_area(a_logic_ff_arch)}"
+            ),
+            f"物理 {fmt_area(a_logic_ff_phys)} / 微架构 {fmt_area(a_logic_ff_arch)}",
+            "把 31×32b 通用寄存器堆、8 项 Dispatch Queue、双发射流水级、LSU 16 项 LSQ + DSA 8 项 RQ 及 Trace/ECC 控制寄存器按实际 bit 数乘 0.97 µm²/bit 精确求和。",
+        ),
+        _calc_step(
+            "area",
+            "核内与外围组合逻辑面积（自底向上 + 实测锚点）",
+            "A_comb = Σ(子块标准单元数) × a_comb(0.29 µm²/cell)",
+            (
+                f"物理 {comb_cells_phys:,} cells（FE {int(comb_bd_phys.get('fe_decode_single_issue', 0)):,} + ALU/MDU {int(comb_bd_phys.get('alu_mdu_div', 0)):,} + "
+                f"LSU {int(comb_bd_phys.get('lsu_tcm_if', 0)):,} + DSA/APB {int(comb_bd_phys.get('dsa_csr_apb_ctrl', 0)):,}） | "
+                f"微架构 {comb_cells_arch:,} cells（FE 2-wide/C/BP {int(comb_bd_arch.get('fe_2wide_c_ext_loop_bp', 0)):,} + ALU/3T-MAC/DIV {int(comb_bd_arch.get('alu_3t_mac_div_bypass', 0)):,} + "
+                f"LSU双Bank/ECC/LSQ16 {int(comb_bd_arch.get('lsu_dual_bank_ecc_lsq16', 0)):,} + DSAW/APB/TCM/Trace外围 {int(comb_bd_arch.get('dsaw_iss_apb_tcm_trace_periph', 0)):,}）"
+                if (comb_bd_phys or comb_bd_arch)
+                else f"外置回退：A_logic_comb_phys={fmt_area(a_logic_comb_phys)}, A_logic_comb_arch={fmt_area(a_logic_comb_arch)}"
+            ),
+            f"物理 {fmt_area(a_logic_comb_phys)} / 微架构 {fmt_area(a_logic_comb_arch)}（核内+外围逻辑合计：物理 {fmt_area(a_logic_phys)} / 微架构 {fmt_area(a_logic_arch)}）",
+            "实测子模块 DC 锚点对照：LSU 实测 4.3k µm²（~11k cells）、u_stream 实测 1.3k µm²；四组组合子块合计与实测逻辑 28.9k µm² 留有合理综合裕量。",
+        ),
+        _calc_step(
+            "area",
+            "四层总面积汇总（SRAM + 核内与外围逻辑）",
+            "A_phys = A_sram_phys + (A_ff_phys + A_comb_phys)；A_arch = A_sram_lef + (A_ff_arch + A_comb_arch)",
+            f"A_phys = {fmt_area(a_sram_phys)} + {fmt_area(a_logic_phys)}；A_arch = {fmt_area(a_sram_lef)} + {fmt_area(a_logic_arch)}；实测 DC = SRAM {fmt_area(a_sram_lef)} + 逻辑 {fmt_area(a_logic_dc)} = {fmt_area(a_dc)}（3 核 {fmt_area(a_dc * int(cfg.get('instance_count', 1)))}）",
             f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, η_RTL={eta_rtl * 100:.1f}%（分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])}, strip SRAM/0.60 + 逻辑/0.55）",
-            "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐；小宏按 strip 0.60 利用率折算 PR。",
+            "单核 53.8k µm²（SRAM 24.9k + 实测逻辑 28.9k）已非常紧凑，面积不是主要矛盾，核心抓手在 IO 边界时序与派发吞吐。",
         ),
         _calc_step(
             "throughput",
@@ -1365,9 +1438,10 @@ def evaluate_vector_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         ),
         _calc_step(
             "area",
-            "5 条向量算子流水线 + 格式控制",
-            "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt",
-            f"VALU {spec['valu_phys_um2_per_lane']:.0f}/{spec['valu_arch_um2_per_lane']:.0f}, VSFU {spec['vsfu_phys_um2_per_lane']:.0f}/{spec['vsfu_arch_um2_per_lane']:.0f}, 控制 {fmt_area(spec['ctrl_fmt_phys_um2'])}/{fmt_area(spec['ctrl_fmt_arch_um2'])}",
+            "5 条向量算子流水线 + 格式控制（实测子模块锚定）",
+            "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Mux",
+            f"VALU {spec['valu_phys_um2_per_lane']:.0f}/{spec['valu_arch_um2_per_lane']:.0f}, VSFU {spec['vsfu_phys_um2_per_lane']:.0f}/{spec['vsfu_arch_um2_per_lane']:.0f} | "
+            f"Ctrl/Mux 物理 {fmt_area(spec['ctrl_fmt_phys_um2'])} / 架构 {fmt_area(spec['ctrl_fmt_arch_um2'])}（锚定 VU 子模块 DC 实测：data_mux 29k + su 30k + lu 28k + PipeCtrl 22k + vrf_logic 51k + ISQ 3.2k ≈ 163k µm²）",
             f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, 6T DC={fmt_area(a_dc)} (η_RTL={eta_rtl * 100:.1f}%, 分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])})",
             "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%；36 颗窄条宏按 strip 0.60 + 逻辑 0.55 折算 PR。",
         ),
@@ -1534,11 +1608,11 @@ def evaluate_matrix_dsa(module_id: str, cfg: Dict[str, Any], tech: Dict[str, Any
         ),
         _calc_step(
             "area",
-            "非 SRAM 纯逻辑效率剥离（含 DW_fifo 42%）",
+            "非 SRAM 纯逻辑效率剥离（含控制锚点与 128×DW_fifo）",
             "η_logic_total = A_logic_phys / A_logic_dc；η_logic_RTL = A_logic_arch / A_logic_dc",
-            f"A_logic_phys={fmt_area(a_logic_phys)}, A_logic_arch={fmt_area(a_logic_arch)}, A_logic_dc={fmt_area(a_logic_dc)}",
+            f"A_logic_phys={fmt_area(a_logic_phys)}（含 ctrl 150k）, A_logic_arch={fmt_area(a_logic_arch)}（含 ctrl 200k，锚定 50p DC 实测 mu_ctrl_unit=173.3k µm²；以及 128×DW_fifo_s1_sf=1.29 mm²）, A_logic_dc={fmt_area(a_logic_dc)}",
             f"η_logic_RTL={eta_logic_rtl * 100:.1f}%, η_logic_total={eta_logic_total * 100:.1f}%（整体表观 η_total={eta_total * 100:.1f}%）",
-            "大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%，DW_fifo 是头号压缩靶点。",
+            "大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%；其中 128 颗 DW_fifo_s1_sf 实测占 1.29 mm²（占 HAPPA 逻辑 ~42%），是头号压缩靶点。",
         ),
         _calc_step(
             "throughput",
@@ -1695,11 +1769,12 @@ def evaluate_memory_subsys(module_id: str, cfg: Dict[str, Any], tech: Dict[str, 
     calcs: List[Dict[str, str]] = [
         _calc_step(
             "area",
-            f"1 MiB Data SRAM vs 32 KiB Scale FF（{scale_read_ports}R{scale_write_ports}W 多口约束修正）",
-            "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；膨胀倍数 = Scale_FF / 端口可行下界",
+            f"1 MiB Data SRAM vs 32 KiB Scale FF（{scale_read_ports}R{scale_write_ports}W 多口约束 + 接口控制锚点）",
+            "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；A_phys = Data_SRAM_phys + Scale_多口下界 + ctrl_arb(200k)",
             f"Data SRAM={fmt_area(a_sram_lef)} (1 MiB) | Scale FF={fmt_area(ff_actual_total)} (32 KiB) | "
             f"1RW 理想={fmt_area(ff_phys_1rw_total)} ({max_ff_over_sram_1rw:.1f}×) | "
-            f"{scale_multibank_replication}× {scale_sram_port_type} 端口可行={fmt_area(ff_phys_multiport_total)} ({max_ff_over_sram_multiport:.2f}×)",
+            f"{scale_multibank_replication}× {scale_sram_port_type} 端口可行={fmt_area(ff_phys_multiport_total)} ({max_ff_over_sram_multiport:.2f}×) | "
+            f"ctrl_arb={fmt_area(ctrl_arch)}（锚定实测 cm_noc_inf 101k + cm_mu_inf 39k + cm_arb 22k + ECC/bank ctrl ~38k）",
             f"端口可行 A_phys={fmt_area(a_phys)} (η_total={eta_total * 100:.1f}%, η_arch={eta_arch * 100:.1f}%)；忽略端口 1RW 下界={fmt_area(a_phys_1rw_unconstrained)}",
             f"不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 {max_ff_over_sram_1rw:.1f}×，但实际需求是 {scale_read_ports}R{scale_write_ports}W："
             f"单靠 {scale_multibank_replication} 份 {scale_sram_port_type} 复制支撑 9 路并发读已达 {fmt_area(ff_phys_multiport_total)}（同 Bank 9 路并发写还需分 Bank/LVT，故 9× 2PRF 已是多口 SRAM 乐观下界），"

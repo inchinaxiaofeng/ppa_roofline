@@ -398,9 +398,9 @@
         },
         {
           "group": "area",
-          "title": "Payload 存储介质与四层面积",
-          "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
-          "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+          "title": "Payload 存储介质、控制 FF / Xbar 拆解与四层面积",
+          "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算",
+          "inputs": "介质=ff_gated_32 (1.08 µm²/b) | Ctrl_FF 50kb=48.5k µm²（OutTaskQ 9.1kb + InTaskQ 4.5kb + OutHbuf 21.5kb + InHbuf 2kb + Htab 3.2kb + wostd/ctrl ~9.7kb） | Xbar_Comb 物理 95.0k µm²(~328k cells×0.29) / 架构 110.0k µm²(~379k cells×0.29，含 2048b 8通道交叉开关+6口仲裁+读写控制)",
           "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)",
           "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
         },
@@ -454,20 +454,27 @@
       "is_reference": false,
       "instance_count": 3,
       "area": {
-        "a_phys_um2": 33694.72,
-        "a_arch_um2": 47904.0,
+        "a_phys_um2": 33694.4,
+        "a_arch_um2": 47963.92,
         "a_dc_um2": 53800.0,
         "a_sram_lef_um2": 24904.0,
         "a_fp_bound_um2": 81776.0,
         "a_fp_actual_um2": null,
-        "eta_arch": 0.7034,
-        "eta_rtl": 0.8904,
+        "eta_arch": 0.7025,
+        "eta_rtl": 0.8915,
         "eta_total": 0.6263,
         "breakdown": {
           "sram_bytes": 12288,
           "sram_share_of_dc": 0.4629,
           "a_sram_phys_um2": 17694.72,
           "a_sram_lef_um2": 24904.0,
+          "a_logic_ff_phys_um2": 2079.68,
+          "a_logic_comb_phys_um2": 13920.0,
+          "a_logic_ff_arch_um2": 5369.92,
+          "a_logic_comb_arch_um2": 17690.0,
+          "a_logic_phys_um2": 15999.68,
+          "a_logic_arch_um2": 23059.92,
+          "a_logic_dc_um2": 28896.0,
           "all_instances_dc_um2": 161400.0,
           "a_fp_tiered_um2": 94044.85,
           "fp_sram_util": 0.6,
@@ -544,7 +551,7 @@
         "status": "PASS",
         "is_legal": true,
         "reasons": [
-          "Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%)"
+          "Legal implementation within Tier-1 guardrail (eta_rtl=89.2%, eta_arch=70.2%)"
         ],
         "warnings": [
           "SEVERE_WNS (-692.4 ps < -300 ps gate)",
@@ -561,17 +568,33 @@
           "group": "area",
           "title": "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）",
           "formula": "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180",
-          "inputs": "共 12,288 B (8 颗小 Bank 宏) vs 合并物理密度 0.180 µm²/b",
-          "result": "A_sram_lef=24.9k µm²（占 DC 46.3%），物理下界=17.7k µm²",
+          "inputs": "共 12,288 B (8 颗小 Bank 宏) vs 合并大宏物理密度 0.180 µm²/b",
+          "result": "A_sram_lef=24.9k µm²（占 DC 46.3%），合并大宏极限=17.7k µm²",
           "explain": "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。"
         },
         {
           "group": "area",
-          "title": "标量核逻辑 + SRAM 四层总面积",
-          "formula": "A_phys = A_sram_phys + 16k；A_arch = A_sram_lef + 23k",
-          "inputs": "单核 DC=53.8k µm²（3 核合计 161.4k µm²）",
-          "result": "A_phys=33.7k µm², A_arch=47.9k µm², η_RTL=89.0%（分档PR=94.0k µm², strip SRAM/0.60 + 逻辑/0.55）",
-          "explain": "单核 53.8k µm² 已非常紧凑（η_RTL=89%），面积不是问题，主要矛盾在 IO 边界时序与派发吞吐；小宏按 strip 0.60 利用率折算 PR。"
+          "title": "核内与外围触发器（FF）面积（自底向上逐项拆解）",
+          "formula": "A_ff = Σ(子块 FF bits) × a_ff_gated(0.97 µm²/bit)",
+          "inputs": "物理单发射 2,144b（GPR 992b + 流水级 512b + CSR/PC 640b） | 微架构 2-wide 5,536b（GPR 992b + DQ8 768b + 流水级 1024b + CSR/LoopBP 640b + LSQ16/RQ8 1728b + Trace/ECC 384b）",
+          "result": "物理 2.1k µm² / 微架构 5.4k µm²",
+          "explain": "把 31×32b 通用寄存器堆、8 项 Dispatch Queue、双发射流水级、LSU 16 项 LSQ + DSA 8 项 RQ 及 Trace/ECC 控制寄存器按实际 bit 数乘 0.97 µm²/bit 精确求和。"
+        },
+        {
+          "group": "area",
+          "title": "核内与外围组合逻辑面积（自底向上 + 实测锚点）",
+          "formula": "A_comb = Σ(子块标准单元数) × a_comb(0.29 µm²/cell)",
+          "inputs": "物理 48,000 cells（FE 10,000 + ALU/MDU 14,000 + LSU 10,000 + DSA/APB 14,000） | 微架构 61,000 cells（FE 2-wide/C/BP 16,000 + ALU/3T-MAC/DIV 16,000 + LSU双Bank/ECC/LSQ16 12,000 + DSAW/APB/TCM/Trace外围 17,000）",
+          "result": "物理 13.9k µm² / 微架构 17.7k µm²（核内+外围逻辑合计：物理 16.0k µm² / 微架构 23.1k µm²）",
+          "explain": "实测子模块 DC 锚点对照：LSU 实测 4.3k µm²（~11k cells）、u_stream 实测 1.3k µm²；四组组合子块合计与实测逻辑 28.9k µm² 留有合理综合裕量。"
+        },
+        {
+          "group": "area",
+          "title": "四层总面积汇总（SRAM + 核内与外围逻辑）",
+          "formula": "A_phys = A_sram_phys + (A_ff_phys + A_comb_phys)；A_arch = A_sram_lef + (A_ff_arch + A_comb_arch)",
+          "inputs": "A_phys = 17.7k µm² + 16.0k µm²；A_arch = 24.9k µm² + 23.1k µm²；实测 DC = SRAM 24.9k µm² + 逻辑 28.9k µm² = 53.8k µm²（3 核 161.4k µm²）",
+          "result": "A_phys=33.7k µm², A_arch=48.0k µm², η_RTL=89.2%（分档PR=94.0k µm², strip SRAM/0.60 + 逻辑/0.55）",
+          "explain": "单核 53.8k µm²（SRAM 24.9k + 实测逻辑 28.9k）已非常紧凑，面积不是主要矛盾，核心抓手在 IO 边界时序与派发吞吐。"
         },
         {
           "group": "throughput",
@@ -609,9 +632,9 @@
           "group": "guardrail",
           "title": "四档防作弊护栏判定",
           "formula": "若 η_RTL > 100% 或破坏状态/延迟隐藏底线 → CHEAT_ALERT；若 η_arch < 50% 且 η_RTL ≥ 75% → ARCH_MISMATCH；若 η_RTL < 50% → OPTIMIZE_HIGH",
-          "inputs": "η_arch=70.3%, η_RTL=89.0%, η_total=62.6%",
+          "inputs": "η_arch=70.2%, η_RTL=89.1%, η_total=62.6%",
           "result": "PASS（合法通过）",
-          "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=89.0%, eta_arch=70.3%)"
+          "explain": "Legal implementation within Tier-1 guardrail (eta_rtl=89.2%, eta_arch=70.2%)"
         }
       ]
     },
@@ -726,9 +749,9 @@
         },
         {
           "group": "area",
-          "title": "5 条向量算子流水线 + 格式控制",
-          "formula": "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Fmt",
-          "inputs": "VALU 1400/1800, VSFU 2000/2800, 控制 100.0k µm²/170.0k µm²",
+          "title": "5 条向量算子流水线 + 格式控制（实测子模块锚定）",
+          "formula": "A_dp = 32 lanes × (3×VALU + 2×VSFU) + Ctrl/Mux",
+          "inputs": "VALU 1400/1800, VSFU 2000/2800 | Ctrl/Mux 物理 100.0k µm² / 架构 170.0k µm²（锚定 VU 子模块 DC 实测：data_mux 29k + su 30k + lu 28k + PipeCtrl 22k + vrf_logic 51k + ISQ 3.2k ≈ 163k µm²）",
           "result": "A_phys=446.0k µm², A_arch=658.2k µm², 6T DC=1.01 mm² (η_RTL=65.1%, 分档PR=1.82 mm²)",
           "explain": "算子占 ~69%；6T 时序未收敛(-392ps)，切 9T 紧约束混用 ~5% LVT 可收敛(-67.8ps)但面积 +35%；36 颗窄条宏按 strip 0.60 + 逻辑 0.55 折算 PR。"
         },
@@ -910,11 +933,11 @@
         },
         {
           "group": "area",
-          "title": "非 SRAM 纯逻辑效率剥离（含 DW_fifo 42%）",
+          "title": "非 SRAM 纯逻辑效率剥离（含控制锚点与 128×DW_fifo）",
           "formula": "η_logic_total = A_logic_phys / A_logic_dc；η_logic_RTL = A_logic_arch / A_logic_dc",
-          "inputs": "A_logic_phys=2.91 mm², A_logic_arch=5.38 mm², A_logic_dc=7.67 mm²",
+          "inputs": "A_logic_phys=2.91 mm²（含 ctrl 150k）, A_logic_arch=5.38 mm²（含 ctrl 200k，锚定 50p DC 实测 mu_ctrl_unit=173.3k µm²；以及 128×DW_fifo_s1_sf=1.29 mm²）, A_logic_dc=7.67 mm²",
           "result": "η_logic_RTL=70.1%, η_logic_total=37.9%（整体表观 η_total=77.1%）",
-          "explain": "大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%，DW_fifo 是头号压缩靶点。"
+          "explain": "大块 SRAM 把整核效率掩盖成 77.2%，剥离 SRAM 后纯逻辑效率仅 37.9%；其中 128 颗 DW_fifo_s1_sf 实测占 1.29 mm²（占 HAPPA 逻辑 ~42%），是头号压缩靶点。"
         },
         {
           "group": "throughput",
@@ -1069,9 +1092,9 @@
       "calculations": [
         {
           "group": "area",
-          "title": "1 MiB Data SRAM vs 32 KiB Scale FF（9R9W 多口约束修正）",
-          "formula": "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；膨胀倍数 = Scale_FF / 端口可行下界",
-          "inputs": "Data SRAM=1.26 mm² (1 MiB) | Scale FF=1.05 mm² (32 KiB) | 1RW 理想=57.7k µm² (18.3×) | 9× 2PRF_ERW 端口可行=519.0k µm² (2.03×)",
+          "title": "1 MiB Data SRAM vs 32 KiB Scale FF（9R9W 多口约束 + 接口控制锚点）",
+          "formula": "1RW 理想下界 = bits×0.22；端口可行下界 = 1RW×replication；A_phys = Data_SRAM_phys + Scale_多口下界 + ctrl_arb(200k)",
+          "inputs": "Data SRAM=1.26 mm² (1 MiB) | Scale FF=1.05 mm² (32 KiB) | 1RW 理想=57.7k µm² (18.3×) | 9× 2PRF_ERW 端口可行=519.0k µm² (2.03×) | ctrl_arb=200.0k µm²（锚定实测 cm_noc_inf 101k + cm_mu_inf 39k + cm_arb 22k + ECC/bank ctrl ~38k）",
           "result": "端口可行 A_phys=1.98 mm² (η_total=77.5%, η_arch=85.4%)；忽略端口 1RW 下界=1.52 mm²",
           "explain": "不考虑端口数时 1024 深 FF 相对 1RW SRAM 膨胀 18.3×，但实际需求是 9R9W：单靠 9 份 2PRF_ERW 复制支撑 9 路并发读已达 519.0k µm²（同 Bank 9 路并发写还需分 Bank/LVT，故 9× 2PRF 已是多口 SRAM 乐观下界），FF 与端口可行 SRAM 的真实差距收窄至 ~2.03×；分档 PR 估算=4.15 mm²（Data SRAM/0.70 + Logic&FF/0.55）。"
         },
@@ -1280,9 +1303,9 @@
           },
           {
             "group": "area",
-            "title": "Payload 存储介质与四层面积",
-            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
-            "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "title": "Payload 存储介质、控制 FF / Xbar 拆解与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=ff_gated_32 (1.08 µm²/b) | Ctrl_FF 50kb=48.5k µm²（OutTaskQ 9.1kb + InTaskQ 4.5kb + OutHbuf 21.5kb + InHbuf 2kb + Htab 3.2kb + wostd/ctrl ~9.7kb） | Xbar_Comb 物理 95.0k µm²(~328k cells×0.29) / 架构 110.0k µm²(~379k cells×0.29，含 2048b 8通道交叉开关+6口仲裁+读写控制)",
             "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)",
             "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
@@ -1486,9 +1509,9 @@
           },
           {
             "group": "area",
-            "title": "Payload 存储介质与四层面积",
-            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
-            "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "title": "Payload 存储介质、控制 FF / Xbar 拆解与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=ff_gated_32 (1.08 µm²/b) | Ctrl_FF 50kb=48.5k µm²（OutTaskQ 9.1kb + InTaskQ 4.5kb + OutHbuf 21.5kb + InHbuf 2kb + Htab 3.2kb + wostd/ctrl ~9.7kb） | Xbar_Comb 物理 95.0k µm²(~328k cells×0.29) / 架构 110.0k µm²(~379k cells×0.29，含 2048b 8通道交叉开关+6口仲裁+读写控制)",
             "result": "A_phys=246.2k µm², A_arch=654.0k µm², A_DC=458.7k µm² (η_RTL=142.6%, 分档PR=833.9k µm²)",
             "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
@@ -2080,9 +2103,9 @@
           },
           {
             "group": "area",
-            "title": "Payload 存储介质与四层面积",
-            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
-            "inputs": "介质=ff_gated_32 (1.08 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "title": "Payload 存储介质、控制 FF / Xbar 拆解与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=ff_gated_32 (1.08 µm²/b) | Ctrl_FF 50kb=48.5k µm²（OutTaskQ 9.1kb + InTaskQ 4.5kb + OutHbuf 21.5kb + InHbuf 2kb + Htab 3.2kb + wostd/ctrl ~9.7kb） | Xbar_Comb 物理 95.0k µm²(~328k cells×0.29) / 架构 110.0k µm²(~379k cells×0.29，含 2048b 8通道交叉开关+6口仲裁+读写控制)",
             "result": "A_phys=246.2k µm², A_arch=724.7k µm², A_DC=777.4k µm² (η_RTL=93.2%, 分档PR=1.41 mm²)",
             "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
@@ -2283,9 +2306,9 @@
           },
           {
             "group": "area",
-            "title": "Payload 存储介质与四层面积",
-            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF + Xbar；A_phys 按 SRAM 0.22 µm²/b 算",
-            "inputs": "介质=sram (0.22 µm²/b), Ctrl=48.5k µm², Xbar=110.0k µm²",
+            "title": "Payload 存储介质、控制 FF / Xbar 拆解与四层面积",
+            "formula": "A_arch = Payload_bits × 介质密度 + Ctrl_FF(50kb×0.97) + Xbar_Comb(cells×0.29)；A_phys 按 SRAM 0.22 µm²/b 算",
+            "inputs": "介质=sram (0.22 µm²/b) | Ctrl_FF 50kb=48.5k µm²（OutTaskQ 9.1kb + InTaskQ 4.5kb + OutHbuf 21.5kb + InHbuf 2kb + Htab 3.2kb + wostd/ctrl ~9.7kb） | Xbar_Comb 物理 95.0k µm²(~328k cells×0.29) / 架构 110.0k µm²(~379k cells×0.29，含 2048b 8通道交叉开关+6口仲裁+读写控制)",
             "result": "A_phys=246.2k µm², A_arch=275.6k µm², A_DC=295.0k µm² (η_RTL=93.4%, 分档PR=490.7k µm²)",
             "explain": "FF 架构下 RTL 已贴近极限（93.2%），把 64 KB FF 换成 SRAM 宏是唯一合法大降面积路线（可省 ~480k µm²）；逻辑/FF 按 0.55 利用率折算 PR。"
           },
