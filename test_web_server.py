@@ -211,7 +211,7 @@ class TestWebServerAPI(unittest.TestCase):
         rv_res = json.loads(raw.decode("utf-8"))
         rv_t = rv_res["candidate"]["timing"]
         self.assertEqual(rv_t["l_min_info"], 16)
-        self.assertAlmostEqual(rv_t["t_min_phys_ss_ps"], 546.13, places=1)
+        self.assertAlmostEqual(rv_t["t_min_phys_ss_ps"], 546.05, places=1)
         self.assertAlmostEqual(rv_t["depth_bloat_ratio"], 2.25, places=2)
         self.assertTrue(any("PHYS_TIMING_EXCEEDS_IO_WINDOW" in f for f in rv_t["bottleneck_flags"]))
 

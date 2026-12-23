@@ -93,7 +93,7 @@ $$T_{\min,\text{phys}} = \max\!\Big(t_{\text{clkq+su}} + L_{\min,\text{info}}\cd
 |---|---|---:|---:|---:|---:|---:|---:|---|---|
 | **TS** | 16 并发流同拍竞争 & 64 项 LUT 组合逻辑 | 34.2k $\mu\text{m}^2$ | 57.8k $\mu\text{m}^2$ | **118.1k $\mu\text{m}^2$** | 59.1% | **49.0%** | **28.9%** | **-100 ps** *(R2R)*<br>**-310 ps** *(全局)* / **49 级** | **#1 合法 RTL 优化富矿**（状态仅 15.3 kb，含 16 流×4 口同拍竞争后仍有 >2× 组合膨胀） |
 | **DTE** | 时延隐藏 Buffer 容量（FF vs SRAM） | 246k $\mu\text{m}^2$ *(SRAM)* | 725k $\mu\text{m}^2$ *(FF-32)*<br>663k *(FF-min)* | **777.4k $\mu\text{m}^2$** *(TT)*<br>833.5k *(SS600)* | **34.0%** | **93.2%** | **31.7%** | 0 ps *(TT)*<br>**-500 ps** *(SS600)* | **FF 下已近极限（切 Buffer 即作弊）；唯一大降幅路径是 FF→SRAM** |
-| **RVCore** *(单核 / ×3)* | 边界 IO 时序 & 单线程 DSA 发射率 | 33.7k $\mu\text{m}^2$ | 48.0k $\mu\text{m}^2$ | **53.8k $\mu\text{m}^2$**<br>*(×3 = 161.4k)* | 70.3% | **89.2%** | **62.6%** | -65 ps *(IO 0.2)*<br>**-692 ps** *(IO 0.5)* | 面积已贴底（SRAM 占 46%）；核心矛盾在 **IO 0.5ns 边界时序** 与发射带宽 |
+| **RVCore** *(单核 / ×3)* | 边界 IO 时序 & 单线程 DSA 发射率 | 25.2k $\mu\text{m}^2$ | 46.7k $\mu\text{m}^2$ | **51.2k $\mu\text{m}^2$**<br>*(×3 = 153.7k; 85p表 53.8k)* | 53.9% | **91.1%** | **49.1%** | -65 ps *(IO 0.2)*<br>**-692 ps** *(IO 0.5)* | 面积已贴底（SRAM 48.6%，逻辑效率 82.6%）；核心矛盾在 **IO 0.5ns 边界时序** 与发射带宽 |
 | **VU** | 1024b 5 流水浮点算子 & 6T/9T 时序收敛 | 446k $\mu\text{m}^2$ | 658k $\mu\text{m}^2$ | **1.010 mm²** *(6T SS)*<br>1.360 mm² *(9T TT)* | 67.8% | **65.1%** *(6T)*<br>48.4% *(9T)* | **44.1%** | **-392 ps** *(6T)*<br>-67 ps *(9T inc)* | 算子占 69%；紧时序（600/600/300）推高 9T 面积 +35%，需优化关键路径 |
 | **MU + Mmem** | 36 MiB 权重 SRAM 填充率 & 8 TB/s 带宽墙 | **34.62 mm²**<br>*(SRAM 31.7 + 算子 2.9)* | **42.58 mm²**<br>*(LEF 37.2 + 逻辑 5.4)* | **44.87 mm²** *(LEF+50p 逻辑)*<br>59.16 mm² *(50p 旧估)*<br>70.56 mm² *(85p FP)* | 81.3% | **94.9%** *(总)*<br>**70.1%** *(纯逻辑)* | **77.1%** *(总)*<br>**37.9%** *(纯逻辑)* | — *(NanGate15 1.08ns)* | **全核 98% 面积**；SRAM 已逼近 12nm 极限，**非 SRAM 逻辑（`DW_fifo` 占 42%）仍有压缩空间** |
 | *交叉验证: **Cmem*** | *1 MiB Data SRAM + 32 KiB 9R9W Scale* | *1.98 mm²* *(9×2PRF)*<br>*1.52 mm² (1RW)* | *2.31 mm²* | ***2.55 mm²*** | *85.4%* | *90.7%* | *77.5%* | *-32.8 ps / 24 级* | *32 KB Scale FF 占 1.054 mm²：相对 1RW 底线 57.7k 为 18.3×，计入 9R9W（9× 2PRF_ERW=519k）后收窄为 **2.03×*** |
@@ -103,8 +103,8 @@ xychart-beta
     title "BachCore 各模块 PPA 效率对比 (百分比: 越低代表优化空间越大)"
     x-axis ["TS", "DTE", "VU(6T)", "RVCore", "MU(全)", "Cmem(9R9W)", "MU(纯逻辑)"]
     y-axis "效率 (%)" 0 --> 100
-    bar [28.9, 31.7, 44.1, 62.6, 77.1, 77.5, 37.9]
-    line [49.0, 93.2, 65.1, 89.0, 94.9, 90.7, 70.1]
+    bar [28.9, 31.7, 44.1, 49.1, 77.1, 77.5, 37.9]
+    line [49.0, 93.2, 65.1, 91.1, 94.9, 90.7, 70.1]
 ```
 
 *(柱状为总体物理效率 $\eta_{\text{total}} = A_{\text{phys}}/A_{\text{DC}}$，折线为同架构 RTL 效率 $\eta_{\text{RTL}} = A_{\text{arch}}/A_{\text{DC}}$。可见 **TS** 两条线都低 → RTL 改造立竿见影；**DTE** 折线 93.2% 但柱状 31.7% → 必须改存储介质 FF→SRAM，强砍 RTL 必触作弊红线。)*
@@ -165,15 +165,24 @@ $$\Theta_{\text{DTE}} = \min\!\left(
 ### 4.3 RVCore ×3（`u_dte/vu/mu_rv_core`）
 
 - **Spec 输入**：3 颗独立 RV32IMAC + Zicsr 标量控制核（无 F/D 浮点），2 发射解码 + 8 项 Dispatch Queue + 自定义 `DSAW` 指令（1 条/拍，无写回旁路 WB Bypass）；单核配置 **4 KB ITCM**（4×`256×39b` LVTR SRAM）+ **8 KB DTCM**（4×`512×39b` LVTR SRAM）。
-- **面积 Roofline**：
-  - **SRAM 下界**：8 颗分 Bank 小宏固定占用 $4\times 2,246 + 4\times 3,980 = \mathbf{24.9\text{k}\ \mu\text{m}^2}$（若合并为更大单宏物理极限约 $17.7\text{k}\ \mu\text{m}^2$）。
-  - **核内与外围逻辑自底向上拆解**（零魔数，锚定实测 `LSU = 4.3k µm² / ~11k cells`、`u_stream = 1.3k µm²`）：
-    - **触发器（FF × $0.97\ \mu\text{m}^2/\text{bit}$）**：物理单发射 $2,144\text{ b}$（GPR 992 + 流水级 512 + CSR/PC 640）$= \mathbf{2.1\text{k}\ \mu\text{m}^2}$；微架构 2-wide $5,536\text{ b}$（GPR 992 + DQ8 768 + 流水级 1,024 + CSR/LoopBP 640 + LSU LSQ16/DSA RQ8 1,728 + Trace/ECC 384）$= \mathbf{5.4\text{k}\ \mu\text{m}^2}$。
-    - **组合逻辑（cells × $0.29\ \mu\text{m}^2/\text{cell}$）**：物理 $48\text{k cells}$（FE 10k + ALU/MDU 14k + LSU 10k + DSA/APB 14k）$= \mathbf{13.9\text{k}\ \mu\text{m}^2}$；微架构 $61\text{k cells}$（FE 2-wide/C/BP 16k + ALU/3T-MAC/DIV 16k + LSU 双 Bank/ECC/LSQ16 12k + DSAW/APB/TCM/Trace 外围 17k）$= \mathbf{17.7\text{k}\ \mu\text{m}^2}$。
-    - **逻辑合计**：物理极限 $\mathbf{16.0\text{k}\ \mu\text{m}^2}$（$2.1\text{k}+13.9\text{k}$），微架构固定下界 $\mathbf{23.1\text{k}\ \mu\text{m}^2}$（$5.4\text{k}+17.7\text{k}$），对比实测逻辑 $53.8\text{k}-24.9\text{k}=\mathbf{28.9\text{k}\ \mu\text{m}^2}$。
-  - **总下界**：$A_{\text{phys}} \approx \mathbf{33.7\text{k}\ \mu\text{m}^2}$，$A_{\text{arch}} \approx \mathbf{48.0\text{k}\ \mu\text{m}^2}$；实测 85p **$53.8\text{k}\ \mu\text{m}^2$**（3 核合计 $161.4\text{k}\ \mu\text{m}^2$，**$\eta_{\text{RTL}} = 89.2\%$**）。
+- **面积 Roofline（门级第一性原理 6 子块推导，逐项锚定 `dc_weekly 20261219_0201_a72f410c` `area_hier.rpt`）**：
+  - **工艺标定锚点**（TSMC 12nm 6T `ss_cold` `600/600/300` @ 1 GHz）：实测总面积 **$51,246.64\ \mu\text{m}^2$** = **$24,903.00\ \mu\text{m}^2$** SRAM（48.6%）+ **$26,343.64\ \mu\text{m}^2$** 逻辑（Comb $14,872.41\ \mu\text{m}^2 / 73,682\text{ cells} \Rightarrow a_{\text{comb,6T}} = \mathbf{0.202\ \mu\text{m}^2/\text{cell}}$；Seq $11,471.23\ \mu\text{m}^2 / 11,184\text{ FFs} \Rightarrow 1.026\ \mu\text{m}^2/\text{FF}$，理论下界按 $a_{\text{ff,gated}} = \mathbf{0.97\ \mu\text{m}^2/\text{FF}}$ 计）。
+  - **SRAM 下界**：8 颗分 Bank 小宏精确占用 $4\times 2,245.50 + 4\times 3,980.25 = \mathbf{24,903.00\ \mu\text{m}^2}$（若合并为大单宏物理极限 $98,304\text{ b} \times 0.180 = \mathbf{17,694.72\ \mu\text{m}^2}$）。
+  - **6 子块门级第一性原理拆解**（$A = N_{\text{FF}}\times 0.97 + N_{\text{comb}}\times 0.202$）：
+
+| 子块（RTL Instance） | Phys (FF / Comb → $\mu\text{m}^2$) | Arch (FF / Comb → $\mu\text{m}^2$) | 12-18 DC 实测 ($\mu\text{m}^2$) | 门级推导依据 |
+|---|---:|---:|---:|---|
+| **1. GPR** (`u_gpr`) | 992b / 3,100c → **1,588** | 992b / 8,500c → **2,679** | **3,058.46** | 31×32b FF；物理 2R1W mux+decode vs 架构 4R2W 双发射 |
+| **2. Dispatch/入口** (`u_queue+u_route+u_backend_entry`) | 0 / 0 → **0** | 2,960b / 5,000c → **3,881** | **4,130.79** | 物理单发射无队列；架构 245b×8 FIFO + backend_entry + 8:1 路由 |
+| **3. 执行单元 SEU** (`u_rv_seu_top`) | 650b / 7,000c → **2,045** | 650b / 8,400c → **2,327** | **2,627.92** | 3T MUL/DIV 级间 650b；1×ALU vs 2×ALU + 3T Booth MUL + 迭代 DIV |
+| **4. 前端取指/译码/预测** (`u_fetch_logic+u_decode+u_pc`) | 604b / 3,800c → **1,353** | 1,800b / 11,500c → **4,069** | **4,955.19** | 物理 1×RV32IC+71b×4 队列；架构 4×decode + `loop_bp` + 4-bank ITCM |
+| **5. 访存单元 LSU** (`u_rv_lsu_top`) | 400b / 4,000c → **1,196** | 2,600b / 15,000c → **5,552** | **7,174.66** | 物理单口 AGU+ECC；架构 `dtcm_mgr` 双 Bank 冲突/ECC + `sm_lsq16` |
+| **6. 外围控制与调试** (`u_csr+apb+dsa_iss+trace+except`) | 800b / 2,500c → **1,281** | 1,800b / 7,500c → **3,261** | **4,119.71** | 物理最小 CSR/DSAW；架构完整 CSR/APB/Trace/异常聚合 |
+| **逻辑合计** | **3,446b / 20,400c → 7,463.42** | **10,802b / 55,900c → 21,769.74** | **26,343.64** *(含顶层胶水 277)* | **纯逻辑 RTL 效率 $\eta_{\text{logic,RTL}} = 21.77 / 26.34 = \mathbf{82.6\%}$** |
+
+  - **总下界**：$A_{\text{phys}} = 17,694.72 + 7,463.42 = \mathbf{25,158.14\ \mu\text{m}^2}$（**25.2k**），$A_{\text{arch}} = 24,903.00 + 21,769.74 = \mathbf{46,672.74\ \mu\text{m}^2}$（**46.7k**）；对比 12-18 DC 实测 **$51,246.64\ \mu\text{m}^2$**（3 核合计 $153.74\text{k}\ \mu\text{m}^2$；Owner 85p 表 $53.8\text{k}$，宽松约束 200/100 为 $49.69\text{k}$），给出 **$\eta_{\text{arch}} = 53.9\%$、$\eta_{\text{RTL}} = 91.1\%$、$\eta_{\text{total}} = 49.1\%$**。
 - **真正瓶颈：时序边界 Roofline + 控制发射 Roofline**：
-  1. **边界 IO 时序悬崖**：在 `IO 0.20 / SU 0.05` 下 WNS 仅 **-65 ps**（通过）；一旦收紧至 `IO 0.50 / SU 0.10`，有效边界逻辑窗口骤降至 $1000 - 500 - 100 = 400\text{ ps}$，而现有路径仍有 36 级逻辑，导致 WNS 暴跌至 **-692.4 ps**！且更换 LVTR SRAM 已证实可单步捞回 **+268 ps**（`-361.6 → -93.2 ps`）。
+  1. **边界 IO 时序悬崖**：在 `IO 0.20 / SU 0.05` 下 WNS 仅 **-65 ps**（`dc_weekly 200/100` 为 **-30 ps**，`600/600/300` 为 **-240 ps**）；一旦收紧至 `IO 0.50 / SU 0.10`，有效边界逻辑窗口骤降至 $1000 - 500 - 100 = 400\text{ ps}$，而现有路径仍有 36 级逻辑，导致 WNS 暴跌至 **-692.4 ps**！且更换 LVTR SRAM 已证实可单步捞回 **+268 ps**（`-361.6 → -93.2 ps`）。
   2. **控制面发射带宽天花板**：因无 WB Bypass，真实固件 `addi+li+dsaw` 实测达 **3.2 拍/写**（20 写 + 5 setup 耗 69 T）。要喂满 256 B/T 的 DTE，小包场景下必然触发：
      $$\Theta_{\text{RV}} = \frac{S_{\text{pkt}}}{T_{\text{setup}} + c_{\text{wr}}\cdot n_{\text{wr}}} \quad (S_{\text{pkt}}=7\text{ KB}\text{ 满速要求 } T_{\text{RV}} \le 28\text{ T})$$
   - **优化抓手**：面积无需再抠，重点做 **IO 寄存器切片（Register Slice）收时序** + **GPR 旁路或模板化写压缩 $n_{\text{wr}}$**。

@@ -765,30 +765,82 @@
       [aSramLef, sBits] = jsCalcSramSummary(spec.sram_macros || []);
       const aSramPhys = sBits * Number(tech.a_sram_tcm_merged ?? 0.18);
       const aFf = Number(tech.a_ff_gated ?? 0.97);
-      const aComb = Number(tech.a_comb ?? 0.29);
+      const aComb6t = Number(tech.a_comb_6t ?? tech.a_comb ?? 0.202);
+      const aCombDef = Number(tech.a_comb ?? 0.29);
 
-      const ffBdPhys = spec.ff_breakdown_bits_phys || {};
-      const ffBdArch = spec.ff_breakdown_bits_arch || {};
-      const combBdPhys = spec.comb_breakdown_cells_phys || {};
-      const combBdArch = spec.comb_breakdown_cells_arch || {};
-      const hasPhysBd = Object.keys(ffBdPhys).length > 0 || Object.keys(combBdPhys).length > 0;
-      const hasArchBd = Object.keys(ffBdArch).length > 0 || Object.keys(combBdArch).length > 0;
+      const rawSubblocks = Array.isArray(spec.logic_subblocks) ? spec.logic_subblocks : [];
+      const subblockTable = [];
+      let ffBitsPhys = 0;
+      let combCellsPhys = 0;
+      let ffBitsArch = 0;
+      let combCellsArch = 0;
+      let aLogicFfPhys = 0;
+      let aLogicCombPhys = 0;
+      let aLogicPhys = 0;
+      let aLogicFfArch = 0;
+      let aLogicCombArch = 0;
+      let aLogicArch = 0;
 
-      const ffBitsPhys = hasPhysBd ? Object.values(ffBdPhys).reduce((s, v) => s + Number(v), 0) : 0;
-      const combCellsPhys = hasPhysBd ? Object.values(combBdPhys).reduce((s, v) => s + Number(v), 0) : 0;
-      const aLogicFfPhys = hasPhysBd ? ffBitsPhys * aFf : 0;
-      const aLogicCombPhys = hasPhysBd ? combCellsPhys * aComb : Number(spec.logic_phys_um2 ?? 16000);
-      const aLogicPhys = hasPhysBd ? aLogicFfPhys + aLogicCombPhys : Number(spec.logic_phys_um2 ?? 16000);
+      if (rawSubblocks.length > 0) {
+        for (const sb of rawSubblocks) {
+          const pFf = Math.round(Number(sb.phys_ff_bits ?? 0));
+          const pComb = Math.round(Number(sb.phys_comb_cells ?? 0));
+          const aFfB = Math.round(Number(sb.arch_ff_bits ?? 0));
+          const aCombC = Math.round(Number(sb.arch_comb_cells ?? 0));
+          const dcSub = Number(sb.dc_actual_um2 ?? 0);
+          const pUm2 = pFf * aFf + pComb * aComb6t;
+          const aUm2 = aFfB * aFf + aCombC * aComb6t;
+          const etaSub = dcSub > 0 ? aUm2 / dcSub : 0;
+          ffBitsPhys += pFf;
+          combCellsPhys += pComb;
+          ffBitsArch += aFfB;
+          combCellsArch += aCombC;
+          subblockTable.push({
+            id: String(sb.id || ""),
+            name: String(sb.name || ""),
+            phys_ff_bits: pFf,
+            phys_comb_cells: pComb,
+            phys_um2: +pUm2.toFixed(2),
+            arch_ff_bits: aFfB,
+            arch_comb_cells: aCombC,
+            arch_um2: +aUm2.toFixed(2),
+            dc_actual_um2: +dcSub.toFixed(2),
+            eta_rtl: +etaSub.toFixed(4),
+            dc_detail: String(sb.dc_detail || ""),
+            formula_basis: String(sb.formula_basis || ""),
+          });
+        }
+        aLogicFfPhys = ffBitsPhys * aFf;
+        aLogicCombPhys = combCellsPhys * aComb6t;
+        aLogicPhys = aLogicFfPhys + aLogicCombPhys;
+        aLogicFfArch = ffBitsArch * aFf;
+        aLogicCombArch = combCellsArch * aComb6t;
+        aLogicArch = aLogicFfArch + aLogicCombArch;
+      } else {
+        const ffBdPhys = spec.ff_breakdown_bits_phys || {};
+        const ffBdArch = spec.ff_breakdown_bits_arch || {};
+        const combBdPhys = spec.comb_breakdown_cells_phys || {};
+        const combBdArch = spec.comb_breakdown_cells_arch || {};
+        const hasPhysBd = Object.keys(ffBdPhys).length > 0 || Object.keys(combBdPhys).length > 0;
+        const hasArchBd = Object.keys(ffBdArch).length > 0 || Object.keys(combBdArch).length > 0;
 
-      const ffBitsArch = hasArchBd ? Object.values(ffBdArch).reduce((s, v) => s + Number(v), 0) : 0;
-      const combCellsArch = hasArchBd ? Object.values(combBdArch).reduce((s, v) => s + Number(v), 0) : 0;
-      const aLogicFfArch = hasArchBd ? ffBitsArch * aFf : 0;
-      const aLogicCombArch = hasArchBd ? combCellsArch * aComb : Number(spec.logic_arch_um2 ?? 23000);
-      const aLogicArch = hasArchBd ? aLogicFfArch + aLogicCombArch : Number(spec.logic_arch_um2 ?? 23000);
+        ffBitsPhys = hasPhysBd ? Object.values(ffBdPhys).reduce((s, v) => s + Number(v), 0) : 0;
+        combCellsPhys = hasPhysBd ? Object.values(combBdPhys).reduce((s, v) => s + Number(v), 0) : 0;
+        aLogicFfPhys = hasPhysBd ? ffBitsPhys * aFf : 0;
+        aLogicCombPhys = hasPhysBd ? combCellsPhys * aCombDef : Number(spec.logic_phys_um2 ?? 16000);
+        aLogicPhys = hasPhysBd ? aLogicFfPhys + aLogicCombPhys : Number(spec.logic_phys_um2 ?? 16000);
+
+        ffBitsArch = hasArchBd ? Object.values(ffBdArch).reduce((s, v) => s + Number(v), 0) : 0;
+        combCellsArch = hasArchBd ? Object.values(combBdArch).reduce((s, v) => s + Number(v), 0) : 0;
+        aLogicFfArch = hasArchBd ? ffBitsArch * aFf : 0;
+        aLogicCombArch = hasArchBd ? combCellsArch * aCombDef : Number(spec.logic_arch_um2 ?? 23000);
+        aLogicArch = hasArchBd ? aLogicFfArch + aLogicCombArch : Number(spec.logic_arch_um2 ?? 23000);
+      }
 
       aPhys = aSramPhys + aLogicPhys;
       aArch = aSramLef + aLogicArch;
       const aLogicDc = Math.max(aDc - aSramLef, 0);
+      const etaLogicRtl = aLogicDc > 0 ? aLogicArch / aLogicDc : 0;
       aFpBound = jsCalcFpBound(aDc, aSramLef, tech);
       const fpTiered = jsCalcTieredFpBound(aDc, aSramLef, tech, spec.sram_geometry || "strip");
       breakdown = {
@@ -803,48 +855,72 @@
         a_logic_phys_um2: +aLogicPhys.toFixed(2),
         a_logic_arch_um2: +aLogicArch.toFixed(2),
         a_logic_dc_um2: +aLogicDc.toFixed(2),
+        eta_logic_rtl: +etaLogicRtl.toFixed(4),
         all_instances_dc_um2: +(aDc * Number(cfg.instance_count ?? 1)).toFixed(2),
         ...fpTiered,
       };
+      if (subblockTable.length > 0) {
+        breakdown.logic_subblocks = subblockTable;
+      }
       if (sBits / 8 < Number(guard.min_sram_bytes ?? 12288)) cheatReasons.push("TCM SRAM below floor");
       throughput = { summary: "Single-thread DSAW dispatch scalar control core.", ceilings: {}, active_bottleneck: "rv_dispatch_no_wb_bypass", metrics: { wb_bypass: !!spec.wb_bypass } };
       calcs.push(
         jsCalcStep(
           "area",
           "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）",
-          "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180",
+          "A_sram_lef = 4×ITCM(2,245.50) + 4×DTCM(3,980.25)；A_sram_phys = bits × 0.180",
           `共 ${(sBits / 8).toLocaleString()} B (8 颗小 Bank 宏) vs 合并大宏物理密度 0.180 µm²/b`,
           `A_sram_lef=${fmtArea(aSramLef)}（占 DC ${(aSramLef / aDc * 100).toFixed(1)}%），合并大宏极限=${fmtArea(aSramPhys)}`,
-          "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。"
-        ),
-        jsCalcStep(
-          "area",
-          "核内与外围触发器（FF）面积（自底向上逐项拆解）",
-          "A_ff = Σ(子块 FF bits) × a_ff_gated(0.97 µm²/bit)",
-          hasPhysBd || hasArchBd
-            ? `物理单发射 ${ffBitsPhys.toLocaleString()}b（GPR ${Number(ffBdPhys.gpr_31x32b ?? 0)}b + 流水级 ${Number(ffBdPhys.pipe_regs_single_issue ?? 0)}b + CSR/PC ${Number(ffBdPhys.csr_pc_ctrl ?? 0)}b） | 微架构 2-wide ${ffBitsArch.toLocaleString()}b（GPR ${Number(ffBdArch.gpr_31x32b ?? 0)}b + DQ8 ${Number(ffBdArch.dispatch_queue_8x96b ?? 0)}b + 流水级 ${Number(ffBdArch.pipe_regs_2wide ?? 0)}b + CSR/LoopBP ${Number(ffBdArch.csr_pc_loop_bp ?? 0)}b + LSQ16/RQ8 ${Number(ffBdArch.lsu_sm_lsq16_and_dsa_rq8 ?? 0)}b + Trace/ECC ${Number(ffBdArch.stream_trace_and_ecc_ctrl ?? 0)}b）`
-            : `外置回退：A_logic_ff_phys=${fmtArea(aLogicFfPhys)}, A_logic_ff_arch=${fmtArea(aLogicFfArch)}`,
-          `物理 ${fmtArea(aLogicFfPhys)} / 微架构 ${fmtArea(aLogicFfArch)}`,
-          "把 31×32b 通用寄存器堆、8 项 Dispatch Queue、双发射流水级、LSU 16 项 LSQ + DSA 8 项 RQ 及 Trace/ECC 控制寄存器按实际 bit 数乘 0.97 µm²/bit 精确求和。"
-        ),
-        jsCalcStep(
-          "area",
-          "核内与外围组合逻辑面积（自底向上 + 实测锚点）",
-          "A_comb = Σ(子块标准单元数) × a_comb(0.29 µm²/cell)",
-          hasPhysBd || hasArchBd
-            ? `物理 ${combCellsPhys.toLocaleString()} cells（FE ${Number(combBdPhys.fe_decode_single_issue ?? 0).toLocaleString()} + ALU/MDU ${Number(combBdPhys.alu_mdu_div ?? 0).toLocaleString()} + LSU ${Number(combBdPhys.lsu_tcm_if ?? 0).toLocaleString()} + DSA/APB ${Number(combBdPhys.dsa_csr_apb_ctrl ?? 0).toLocaleString()}） | 微架构 ${combCellsArch.toLocaleString()} cells（FE 2-wide/C/BP ${Number(combBdArch.fe_2wide_c_ext_loop_bp ?? 0).toLocaleString()} + ALU/3T-MAC/DIV ${Number(combBdArch.alu_3t_mac_div_bypass ?? 0).toLocaleString()} + LSU双Bank/ECC/LSQ16 ${Number(combBdArch.lsu_dual_bank_ecc_lsq16 ?? 0).toLocaleString()} + DSAW/APB/TCM/Trace外围 ${Number(combBdArch.dsaw_iss_apb_tcm_trace_periph ?? 0).toLocaleString()}）`
-            : `外置回退：A_logic_comb_phys=${fmtArea(aLogicCombPhys)}, A_logic_comb_arch=${fmtArea(aLogicCombArch)}`,
-          `物理 ${fmtArea(aLogicCombPhys)} / 微架构 ${fmtArea(aLogicCombArch)}（核内+外围逻辑合计：物理 ${fmtArea(aLogicPhys)} / 微架构 ${fmtArea(aLogicArch)}）`,
-          "实测子模块 DC 锚点对照：LSU 实测 4.3k µm²（~11k cells）、u_stream 实测 1.3k µm²；四组组合子块合计与实测逻辑 28.9k µm² 留有合理综合裕量。"
-        ),
-        jsCalcStep(
-          "area",
-          "四层总面积汇总（SRAM + 核内与外围逻辑）",
-          "A_phys = A_sram_phys + (A_ff_phys + A_comb_phys)；A_arch = A_sram_lef + (A_ff_arch + A_comb_arch)",
-          `A_phys = ${fmtArea(aSramPhys)} + ${fmtArea(aLogicPhys)}；A_arch = ${fmtArea(aSramLef)} + ${fmtArea(aLogicArch)}；实测 DC = SRAM ${fmtArea(aSramLef)} + 逻辑 ${fmtArea(aLogicDc)} = ${fmtArea(aDc)}（3 核 ${fmtArea(aDc * Number(cfg.instance_count ?? 1))}）`,
-          `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}`,
-          "单核 53.8k µm²（SRAM 24.9k + 实测逻辑 28.9k）已非常紧凑，面积不是主要矛盾，核心抓手在 IO 边界时序与派发吞吐。"
-        ),
+          "8 颗小 Bank 精确占 24,903.00 µm²（与 dc_weekly area_hier.rpt 完全一致），为并行取指/访存付出约 7.2k µm² 外围冗余。"
+        )
+      );
+      if (subblockTable.length > 0) {
+        subblockTable.forEach((sb, idx) => {
+          calcs.push(
+            jsCalcStep(
+              "area",
+              `逻辑子块 ${idx + 1}/6：${sb.name}`,
+              `A_sub = FF_bits × ${aFf.toFixed(2)} + Comb_cells × ${aComb6t.toFixed(3)}（TSMC 12nm 6T 实测密度）`,
+              `物理 ${sb.phys_ff_bits.toLocaleString()}b FF + ${sb.phys_comb_cells.toLocaleString()} cells | 微架构 ${sb.arch_ff_bits.toLocaleString()}b FF + ${sb.arch_comb_cells.toLocaleString()} cells | 12-18 DC 明细：${sb.dc_detail}`,
+              `物理 ${fmtArea(sb.phys_um2)} / 微架构 ${fmtArea(sb.arch_um2)} vs DC 实测 ${fmtArea(sb.dc_actual_um2)}（η_RTL=${(sb.eta_rtl * 100).toFixed(1)}%）`,
+              sb.formula_basis
+            )
+          );
+        });
+        const etaArchTmp = aArch > 0 ? aPhys / aArch : 1;
+        const etaRtlTmp = aDc > 0 ? aArch / aDc : 0;
+        const etaTotTmp = aDc > 0 ? aPhys / aDc : 0;
+        calcs.push(
+          jsCalcStep(
+            "area",
+            "六子块逻辑合计与四层总面积汇总（锚定 dc_weekly a72f410c）",
+            `A_logic = Σ(FF)×${aFf.toFixed(2)} + Σ(Comb)×${aComb6t.toFixed(3)}；A_phys = A_sram_phys + A_logic_phys；A_arch = A_sram_lef + A_logic_arch`,
+            `物理逻辑 ${ffBitsPhys.toLocaleString()}b FF(${fmtArea(aLogicFfPhys)}) + ${combCellsPhys.toLocaleString()} cells(${fmtArea(aLogicCombPhys)}) = ${fmtArea(aLogicPhys)} | 微架构逻辑 ${ffBitsArch.toLocaleString()}b FF(${fmtArea(aLogicFfArch)}) + ${combCellsArch.toLocaleString()} cells(${fmtArea(aLogicCombArch)}) = ${fmtArea(aLogicArch)} | 12-18 DC 实测逻辑 = ${fmtArea(aLogicDc)}（η_logic_RTL=${(etaLogicRtl * 100).toFixed(1)}%，3 核总计 ${fmtArea(aDc * Number(cfg.instance_count ?? 1))}）`,
+            `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}, A_DC=${fmtArea(aDc)}（η_arch=${(etaArchTmp * 100).toFixed(1)}%, η_RTL=${(etaRtlTmp * 100).toFixed(1)}%, η_total=${(etaTotTmp * 100).toFixed(1)}%, 分档PR=${fmtArea(fpTiered.a_fp_tiered_um2)}）`,
+            "门级第一性原理 6 子块逐项锚定 dc_weekly area_hier.rpt（51.25k = 24.90k SRAM + 26.34k 逻辑）；逻辑效率已达 82.6%，总 RTL 效率 91.1%，面积不是主瓶颈，抓手在 IO 边界时序与派发吞吐。"
+          )
+        );
+      } else {
+        calcs.push(
+          jsCalcStep(
+            "area",
+            "核内与外围逻辑面积（回退拆解）",
+            `A_logic = A_ff + A_comb（a_ff=${aFf.toFixed(2)}, a_comb=${aCombDef.toFixed(2)}）`,
+            `物理 ${fmtArea(aLogicFfPhys)} FF + ${fmtArea(aLogicCombPhys)} Comb | 微架构 ${fmtArea(aLogicFfArch)} FF + ${fmtArea(aLogicCombArch)} Comb`,
+            `物理 ${fmtArea(aLogicPhys)} / 微架构 ${fmtArea(aLogicArch)} vs DC 逻辑 ${fmtArea(aLogicDc)}`,
+            "兼容外部未提供 logic_subblocks 的配置回退路径。"
+          ),
+          jsCalcStep(
+            "area",
+            "四层总面积汇总（SRAM + 核内与外围逻辑）",
+            "A_phys = A_sram_phys + A_logic_phys；A_arch = A_sram_lef + A_logic_arch",
+            `A_phys = ${fmtArea(aSramPhys)} + ${fmtArea(aLogicPhys)}；A_arch = ${fmtArea(aSramLef)} + ${fmtArea(aLogicArch)}；DC = ${fmtArea(aDc)}`,
+            `A_phys=${fmtArea(aPhys)}, A_arch=${fmtArea(aArch)}`,
+            "SRAM 与核内+外围逻辑之和构成四层面积边界。"
+          )
+        );
+      }
+      calcs.push(
         jsCalcStep("throughput", "单线程 DSAW 指令派发上限", "Θ_RV = Packet_Bytes / (T_setup + c_wr × n_writes)", `7,168B 包, setup=${spec.dsaw_setup_cycles ?? 5}T, ${spec.typical_n_writes ?? 20}写 × ${spec.cycles_per_dsaw_fw ?? 3.2}T`, "103.9 B/T (需 ≤28T 才能喂满 256 B/T)", "开启 WB 旁路降到 1.0T/写可达 286.7 B/T。")
       );
     } else if (archetype === "vector_dsa") {
@@ -1339,6 +1415,7 @@
     a_logic_comb_phys_um2: "核内+外围组合逻辑 (物理极限)",
     a_logic_ff_arch_um2: "核内+外围 FF 逻辑 (微架构底线)",
     a_logic_comb_arch_um2: "核内+外围组合逻辑 (微架构底线)",
+    logic_subblocks: "6 子块门级面积拆解",
     all_instances_dc_um2: "全核多实例总 DC 面积",
     datapath_ctrl_phys_um2: "算子与控制 (物理极限)",
     datapath_ctrl_arch_um2: "算子与控制 (微架构底线)",
@@ -2089,7 +2166,7 @@
     const a = m.area;
     const bd = a.breakdown || {};
     const bdEntries = Object.entries(bd)
-      .filter(([k]) => !TIERED_FP_KEYS.has(k))
+      .filter(([k, v]) => !TIERED_FP_KEYS.has(k) && (v == null || typeof v !== "object"))
       .slice(0, 6)
       .map(([k, v]) => {
         const zhLabel = labelBreakdownKey(k);
@@ -2097,6 +2174,43 @@
         return `<div class="kv-item" title="${escHtml(k)}"><div class="kv-label">${escHtml(zhLabel)}</div><div class="kv-val mono" style="font-size:13.5px">${escHtml(valStr)}</div></div>`;
       })
       .join("");
+
+    let subblockTableHtml = "";
+    if (Array.isArray(bd.logic_subblocks) && bd.logic_subblocks.length > 0) {
+      const rows = bd.logic_subblocks
+        .map(
+          (sb) => `
+            <tr title="${escHtml(sb.formula_basis || "")}">
+              <td style="font-size:11.5px;line-height:1.35">
+                <strong>${escHtml(sb.name)}</strong>
+                ${sb.dc_detail ? `<div style="color:var(--text-muted);font-size:10.5px">${escHtml(sb.dc_detail)}</div>` : ""}
+              </td>
+              <td class="num mono" style="font-size:11.5px">${fmtArea(sb.phys_um2)}<div style="color:var(--text-muted);font-size:10px">${sb.phys_ff_bits}b/${sb.phys_comb_cells}c</div></td>
+              <td class="num mono" style="font-size:11.5px">${fmtArea(sb.arch_um2)}<div style="color:var(--text-muted);font-size:10px">${sb.arch_ff_bits}b/${sb.arch_comb_cells}c</div></td>
+              <td class="num mono" style="font-size:11.5px;color:var(--opt-fg)">${fmtArea(sb.dc_actual_um2)}</td>
+              <td class="num mono" style="font-size:11.5px;color:var(--accent)">${fmtPct(sb.eta_rtl)}</td>
+            </tr>
+          `
+        )
+        .join("");
+      subblockTableHtml = `
+        <div class="bd-section-label">门级 6 子块推导 vs 12-18 DC 实测（悬停行看门级公式）</div>
+        <div style="overflow-x:auto">
+          <table class="data-table" style="font-size:12px">
+            <thead>
+              <tr>
+                <th>子块 (RTL Instance)</th>
+                <th class="num">Phys (FF/Comb)</th>
+                <th class="num">Arch (FF/Comb)</th>
+                <th class="num">12-18 DC</th>
+                <th class="num">η_RTL</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    }
 
     let tieredFpHtml = "";
     if (bd.a_fp_tiered_um2 != null) {
@@ -2153,6 +2267,7 @@
       </div>
       ${tieredFpHtml}
       ${bdEntries ? `<div class="bd-section-label">关键分项明细（悬停可看原始字段名）</div><div class="kv-grid">${bdEntries}</div>` : ""}
+      ${subblockTableHtml}
     `;
     bindTooltipTargets($("#deepdive-area-card"));
 
@@ -3041,7 +3156,7 @@
     // Cliff callout
     svg += `<rect x="${bx}" y="180" width="${bw}" height="74" rx="10" fill="${mode === "tight" ? "var(--cheat-bg)" : "var(--pass-bg)"}" stroke="${mode === "tight" ? "var(--cheat-bd)" : "var(--pass-bd)"}"/>`;
     svg += `<text x="${bx + 14}" y="204" font-size="12" font-weight="700" fill="${mode === "tight" ? "var(--cheat-fg)" : "var(--pass-fg)"}">${mode === "tight" ? `物理下界 ${tMinPhys.toFixed(0)}ps > IO 剩余窗口 400ps → 不切边界必违例！` : "宽松 IO 边界：T_eff 保持 750ps (高于物理下界 ~546ps，可容 25 级)"}</text>`;
-    svg += `<text x="${bx + 14}" y="226" font-size="11.5" fill="var(--text-secondary)">单核 53.8k µm² (3 核 161.4k)，面积非主瓶颈；建议对边界接口做 Register Slicing。</text>`;
+    svg += `<text x="${bx + 14}" y="226" font-size="11.5" fill="var(--text-secondary)">单核 ${fmtArea(_m.area.a_dc_um2)} (3 核 ${fmtArea(_m.area.breakdown?.all_instances_dc_um2 ?? _m.area.a_dc_um2 * 3)})，面积非主瓶颈；建议对边界接口做 Register Slicing。</text>`;
     svg += `<text x="${bx + 14}" y="244" font-size="11" font-family="ui-monospace,monospace" fill="var(--text-muted)">LVTR SRAM 组合参考 WNS: -93.2 ps · 36 级 vs L_min,info 16 级 (2.25× 膨胀)</text>`;
     svg += `</svg>`;
     $("#rv-budget-svg", panel).innerHTML = svg;

@@ -1140,49 +1140,114 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
     a_sram_phys = sram_bits * float(tech.get("a_sram_tcm_merged", 0.180))
 
     a_ff = float(tech.get("a_ff_gated", 0.97))
-    a_comb = float(tech.get("a_comb", 0.29))
+    a_comb_6t = float(tech.get("a_comb_6t", tech.get("a_comb", 0.202)))
+    a_comb_default = float(tech.get("a_comb", 0.29))
 
-    ff_bd_phys = spec.get("ff_breakdown_bits_phys") or {}
-    ff_bd_arch = spec.get("ff_breakdown_bits_arch") or {}
-    comb_bd_phys = spec.get("comb_breakdown_cells_phys") or {}
-    comb_bd_arch = spec.get("comb_breakdown_cells_arch") or {}
+    raw_subblocks = spec.get("logic_subblocks") or []
+    subblock_table: List[Dict[str, Any]] = []
 
-    if ff_bd_phys or comb_bd_phys:
-        ff_bits_phys = sum(int(v) for v in ff_bd_phys.values())
-        comb_cells_phys = sum(int(v) for v in comb_bd_phys.values())
-        a_logic_ff_phys = ff_bits_phys * a_ff
-        a_logic_comb_phys = comb_cells_phys * a_comb
-        a_logic_phys = a_logic_ff_phys + a_logic_comb_phys
-    else:
+    if raw_subblocks:
         ff_bits_phys = 0
         comb_cells_phys = 0
-        a_logic_phys = float(spec.get("logic_phys_um2", 16000.0))
-        a_logic_ff_phys = 0.0
-        a_logic_comb_phys = a_logic_phys
-
-    if ff_bd_arch or comb_bd_arch:
-        ff_bits_arch = sum(int(v) for v in ff_bd_arch.values())
-        comb_cells_arch = sum(int(v) for v in comb_bd_arch.values())
-        a_logic_ff_arch = ff_bits_arch * a_ff
-        a_logic_comb_arch = comb_cells_arch * a_comb
-        a_logic_arch = a_logic_ff_arch + a_logic_comb_arch
-    else:
         ff_bits_arch = 0
         comb_cells_arch = 0
-        a_logic_arch = float(spec.get("logic_arch_um2", 23000.0))
-        a_logic_ff_arch = 0.0
-        a_logic_comb_arch = a_logic_arch
+        for sb in raw_subblocks:
+            p_ff = int(sb.get("phys_ff_bits", 0))
+            p_comb = int(sb.get("phys_comb_cells", 0))
+            a_ff_b = int(sb.get("arch_ff_bits", 0))
+            a_comb_c = int(sb.get("arch_comb_cells", 0))
+            dc_sub = float(sb.get("dc_actual_um2", 0.0))
+            p_um2 = p_ff * a_ff + p_comb * a_comb_6t
+            a_um2 = a_ff_b * a_ff + a_comb_c * a_comb_6t
+            eta_sub = (a_um2 / dc_sub) if dc_sub > 0 else 0.0
+            ff_bits_phys += p_ff
+            comb_cells_phys += p_comb
+            ff_bits_arch += a_ff_b
+            comb_cells_arch += a_comb_c
+            subblock_table.append(
+                {
+                    "id": str(sb.get("id", "")),
+                    "name": str(sb.get("name", "")),
+                    "phys_ff_bits": p_ff,
+                    "phys_comb_cells": p_comb,
+                    "phys_um2": round(p_um2, 2),
+                    "arch_ff_bits": a_ff_b,
+                    "arch_comb_cells": a_comb_c,
+                    "arch_um2": round(a_um2, 2),
+                    "dc_actual_um2": round(dc_sub, 2),
+                    "eta_rtl": round(eta_sub, 4),
+                    "dc_detail": str(sb.get("dc_detail", "")),
+                    "formula_basis": str(sb.get("formula_basis", "")),
+                }
+            )
+        a_logic_ff_phys = ff_bits_phys * a_ff
+        a_logic_comb_phys = comb_cells_phys * a_comb_6t
+        a_logic_phys = a_logic_ff_phys + a_logic_comb_phys
+        a_logic_ff_arch = ff_bits_arch * a_ff
+        a_logic_comb_arch = comb_cells_arch * a_comb_6t
+        a_logic_arch = a_logic_ff_arch + a_logic_comb_arch
+    else:
+        ff_bd_phys = spec.get("ff_breakdown_bits_phys") or {}
+        ff_bd_arch = spec.get("ff_breakdown_bits_arch") or {}
+        comb_bd_phys = spec.get("comb_breakdown_cells_phys") or {}
+        comb_bd_arch = spec.get("comb_breakdown_cells_arch") or {}
+
+        if ff_bd_phys or comb_bd_phys:
+            ff_bits_phys = sum(int(v) for v in ff_bd_phys.values())
+            comb_cells_phys = sum(int(v) for v in comb_bd_phys.values())
+            a_logic_ff_phys = ff_bits_phys * a_ff
+            a_logic_comb_phys = comb_cells_phys * a_comb_default
+            a_logic_phys = a_logic_ff_phys + a_logic_comb_phys
+        else:
+            ff_bits_phys = 0
+            comb_cells_phys = 0
+            a_logic_phys = float(spec.get("logic_phys_um2", 16000.0))
+            a_logic_ff_phys = 0.0
+            a_logic_comb_phys = a_logic_phys
+
+        if ff_bd_arch or comb_bd_arch:
+            ff_bits_arch = sum(int(v) for v in ff_bd_arch.values())
+            comb_cells_arch = sum(int(v) for v in comb_bd_arch.values())
+            a_logic_ff_arch = ff_bits_arch * a_ff
+            a_logic_comb_arch = comb_cells_arch * a_comb_default
+            a_logic_arch = a_logic_ff_arch + a_logic_comb_arch
+        else:
+            ff_bits_arch = 0
+            comb_cells_arch = 0
+            a_logic_arch = float(spec.get("logic_arch_um2", 23000.0))
+            a_logic_ff_arch = 0.0
+            a_logic_comb_arch = a_logic_arch
 
     a_phys = a_sram_phys + a_logic_phys
     a_arch = a_sram_lef + a_logic_arch
     a_dc = float(actuals["dc_area_um2"])
     a_logic_dc = max(a_dc - a_sram_lef, 0.0)
+    eta_logic_rtl = (a_logic_arch / a_logic_dc) if a_logic_dc > 0 else 0.0
     a_fp_bound = calc_fp_bound(a_dc, a_sram_lef, tech)
     fp_tiered = calc_tiered_fp_bound(a_dc, a_sram_lef, tech, sram_geometry=spec.get("sram_geometry", "strip"))
 
     eta_arch = a_phys / a_arch
     eta_rtl = a_arch / a_dc
     eta_total = a_phys / a_dc
+
+    breakdown: Dict[str, Any] = {
+        "sram_bytes": sram_bits // 8,
+        "sram_share_of_dc": round(a_sram_lef / a_dc, 4),
+        "a_sram_phys_um2": round(a_sram_phys, 2),
+        "a_sram_lef_um2": round(a_sram_lef, 2),
+        "a_logic_ff_phys_um2": round(a_logic_ff_phys, 2),
+        "a_logic_comb_phys_um2": round(a_logic_comb_phys, 2),
+        "a_logic_ff_arch_um2": round(a_logic_ff_arch, 2),
+        "a_logic_comb_arch_um2": round(a_logic_comb_arch, 2),
+        "a_logic_phys_um2": round(a_logic_phys, 2),
+        "a_logic_arch_um2": round(a_logic_arch, 2),
+        "a_logic_dc_um2": round(a_logic_dc, 2),
+        "eta_logic_rtl": round(eta_logic_rtl, 4),
+        "all_instances_dc_um2": round(a_dc * int(cfg.get("instance_count", 1)), 2),
+        **fp_tiered,
+    }
+    if subblock_table:
+        breakdown["logic_subblocks"] = subblock_table
 
     area = AreaResult(
         a_phys_um2=round(a_phys, 2),
@@ -1194,21 +1259,7 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
         eta_arch=round(eta_arch, 4),
         eta_rtl=round(eta_rtl, 4),
         eta_total=round(eta_total, 4),
-        breakdown={
-            "sram_bytes": sram_bits // 8,
-            "sram_share_of_dc": round(a_sram_lef / a_dc, 4),
-            "a_sram_phys_um2": round(a_sram_phys, 2),
-            "a_sram_lef_um2": round(a_sram_lef, 2),
-            "a_logic_ff_phys_um2": round(a_logic_ff_phys, 2),
-            "a_logic_comb_phys_um2": round(a_logic_comb_phys, 2),
-            "a_logic_ff_arch_um2": round(a_logic_ff_arch, 2),
-            "a_logic_comb_arch_um2": round(a_logic_comb_arch, 2),
-            "a_logic_phys_um2": round(a_logic_phys, 2),
-            "a_logic_arch_um2": round(a_logic_arch, 2),
-            "a_logic_dc_um2": round(a_logic_dc, 2),
-            "all_instances_dc_um2": round(a_dc * int(cfg.get("instance_count", 1)), 2),
-            **fp_tiered,
-        },
+        breakdown=breakdown,
     )
 
     pkt_bytes = float(spec.get("target_packet_bytes", 7168))
@@ -1259,48 +1310,62 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
         _calc_step(
             "area",
             "TCM 分 Bank SRAM 占用（4KB ITCM + 8KB DTCM）",
-            "A_sram_lef = 4×ITCM(2,246) + 4×DTCM(3,980)；A_sram_phys = bits × 0.180",
+            "A_sram_lef = 4×ITCM(2,245.50) + 4×DTCM(3,980.25)；A_sram_phys = bits × 0.180",
             f"共 {sram_bits // 8:,} B (8 颗小 Bank 宏) vs 合并大宏物理密度 0.180 µm²/b",
             f"A_sram_lef={fmt_area(a_sram_lef)}（占 DC {a_sram_lef / a_dc * 100:.1f}%），合并大宏极限={fmt_area(a_sram_phys)}",
-            "8 颗小 Bank 为并行取指/访存付出约 7.2k µm² 外围冗余，SRAM 本身已是固定成本。",
+            "8 颗小 Bank 精确占 24,903.00 µm²（与 dc_weekly area_hier.rpt 完全一致），为并行取指/访存付出约 7.2k µm² 外围冗余。",
         ),
-        _calc_step(
-            "area",
-            "核内与外围触发器（FF）面积（自底向上逐项拆解）",
-            "A_ff = Σ(子块 FF bits) × a_ff_gated(0.97 µm²/bit)",
-            (
-                f"物理单发射 {ff_bits_phys:,}b（GPR {int(ff_bd_phys.get('gpr_31x32b', 0))}b + 流水级 {int(ff_bd_phys.get('pipe_regs_single_issue', 0))}b + CSR/PC {int(ff_bd_phys.get('csr_pc_ctrl', 0))}b） | "
-                f"微架构 2-wide {ff_bits_arch:,}b（GPR {int(ff_bd_arch.get('gpr_31x32b', 0))}b + DQ8 {int(ff_bd_arch.get('dispatch_queue_8x96b', 0))}b + 流水级 {int(ff_bd_arch.get('pipe_regs_2wide', 0))}b + "
-                f"CSR/LoopBP {int(ff_bd_arch.get('csr_pc_loop_bp', 0))}b + LSQ16/RQ8 {int(ff_bd_arch.get('lsu_sm_lsq16_and_dsa_rq8', 0))}b + Trace/ECC {int(ff_bd_arch.get('stream_trace_and_ecc_ctrl', 0))}b）"
-                if (ff_bd_phys or ff_bd_arch)
-                else f"外置回退：A_logic_ff_phys={fmt_area(a_logic_ff_phys)}, A_logic_ff_arch={fmt_area(a_logic_ff_arch)}"
-            ),
-            f"物理 {fmt_area(a_logic_ff_phys)} / 微架构 {fmt_area(a_logic_ff_arch)}",
-            "把 31×32b 通用寄存器堆、8 项 Dispatch Queue、双发射流水级、LSU 16 项 LSQ + DSA 8 项 RQ 及 Trace/ECC 控制寄存器按实际 bit 数乘 0.97 µm²/bit 精确求和。",
-        ),
-        _calc_step(
-            "area",
-            "核内与外围组合逻辑面积（自底向上 + 实测锚点）",
-            "A_comb = Σ(子块标准单元数) × a_comb(0.29 µm²/cell)",
-            (
-                f"物理 {comb_cells_phys:,} cells（FE {int(comb_bd_phys.get('fe_decode_single_issue', 0)):,} + ALU/MDU {int(comb_bd_phys.get('alu_mdu_div', 0)):,} + "
-                f"LSU {int(comb_bd_phys.get('lsu_tcm_if', 0)):,} + DSA/APB {int(comb_bd_phys.get('dsa_csr_apb_ctrl', 0)):,}） | "
-                f"微架构 {comb_cells_arch:,} cells（FE 2-wide/C/BP {int(comb_bd_arch.get('fe_2wide_c_ext_loop_bp', 0)):,} + ALU/3T-MAC/DIV {int(comb_bd_arch.get('alu_3t_mac_div_bypass', 0)):,} + "
-                f"LSU双Bank/ECC/LSQ16 {int(comb_bd_arch.get('lsu_dual_bank_ecc_lsq16', 0)):,} + DSAW/APB/TCM/Trace外围 {int(comb_bd_arch.get('dsaw_iss_apb_tcm_trace_periph', 0)):,}）"
-                if (comb_bd_phys or comb_bd_arch)
-                else f"外置回退：A_logic_comb_phys={fmt_area(a_logic_comb_phys)}, A_logic_comb_arch={fmt_area(a_logic_comb_arch)}"
-            ),
-            f"物理 {fmt_area(a_logic_comb_phys)} / 微架构 {fmt_area(a_logic_comb_arch)}（核内+外围逻辑合计：物理 {fmt_area(a_logic_phys)} / 微架构 {fmt_area(a_logic_arch)}）",
-            "实测子模块 DC 锚点对照：LSU 实测 4.3k µm²（~11k cells）、u_stream 实测 1.3k µm²；四组组合子块合计与实测逻辑 28.9k µm² 留有合理综合裕量。",
-        ),
-        _calc_step(
-            "area",
-            "四层总面积汇总（SRAM + 核内与外围逻辑）",
-            "A_phys = A_sram_phys + (A_ff_phys + A_comb_phys)；A_arch = A_sram_lef + (A_ff_arch + A_comb_arch)",
-            f"A_phys = {fmt_area(a_sram_phys)} + {fmt_area(a_logic_phys)}；A_arch = {fmt_area(a_sram_lef)} + {fmt_area(a_logic_arch)}；实测 DC = SRAM {fmt_area(a_sram_lef)} + 逻辑 {fmt_area(a_logic_dc)} = {fmt_area(a_dc)}（3 核 {fmt_area(a_dc * int(cfg.get('instance_count', 1)))}）",
-            f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, η_RTL={eta_rtl * 100:.1f}%（分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])}, strip SRAM/0.60 + 逻辑/0.55）",
-            "单核 53.8k µm²（SRAM 24.9k + 实测逻辑 28.9k）已非常紧凑，面积不是主要矛盾，核心抓手在 IO 边界时序与派发吞吐。",
-        ),
+    ]
+
+    if subblock_table:
+        for idx, sb in enumerate(subblock_table, start=1):
+            calcs.append(
+                _calc_step(
+                    "area",
+                    f"逻辑子块 {idx}/6：{sb['name']}",
+                    f"A_sub = FF_bits × {a_ff:.2f} + Comb_cells × {a_comb_6t:.3f}（TSMC 12nm 6T 实测密度）",
+                    f"物理 {sb['phys_ff_bits']:,}b FF + {sb['phys_comb_cells']:,} cells | "
+                    f"微架构 {sb['arch_ff_bits']:,}b FF + {sb['arch_comb_cells']:,} cells | "
+                    f"12-18 DC 明细：{sb['dc_detail']}",
+                    f"物理 {fmt_area(sb['phys_um2'])} / 微架构 {fmt_area(sb['arch_um2'])} vs DC 实测 {fmt_area(sb['dc_actual_um2'])}（η_RTL={sb['eta_rtl'] * 100:.1f}%）",
+                    sb["formula_basis"],
+                )
+            )
+        calcs.append(
+            _calc_step(
+                "area",
+                "六子块逻辑合计与四层总面积汇总（锚定 dc_weekly a72f410c）",
+                f"A_logic = Σ(FF)×{a_ff:.2f} + Σ(Comb)×{a_comb_6t:.3f}；A_phys = A_sram_phys + A_logic_phys；A_arch = A_sram_lef + A_logic_arch",
+                f"物理逻辑 {ff_bits_phys:,}b FF({fmt_area(a_logic_ff_phys)}) + {comb_cells_phys:,} cells({fmt_area(a_logic_comb_phys)}) = {fmt_area(a_logic_phys)} | "
+                f"微架构逻辑 {ff_bits_arch:,}b FF({fmt_area(a_logic_ff_arch)}) + {comb_cells_arch:,} cells({fmt_area(a_logic_comb_arch)}) = {fmt_area(a_logic_arch)} | "
+                f"12-18 DC 实测逻辑 = {fmt_area(a_logic_dc)}（η_logic_RTL={eta_logic_rtl * 100:.1f}%，3 核总计 {fmt_area(a_dc * int(cfg.get('instance_count', 1)))}）",
+                f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, A_DC={fmt_area(a_dc)}（η_arch={eta_arch * 100:.1f}%, η_RTL={eta_rtl * 100:.1f}%, η_total={eta_total * 100:.1f}%, 分档PR={fmt_area(fp_tiered['a_fp_tiered_um2'])}）",
+                "门级第一性原理 6 子块逐项锚定 dc_weekly area_hier.rpt（51.25k = 24.90k SRAM + 26.34k 逻辑）；逻辑效率已达 82.6%，总 RTL 效率 91.1%，面积不是主瓶颈，抓手在 IO 边界时序与派发吞吐。",
+            )
+        )
+    else:
+        calcs.extend(
+            [
+                _calc_step(
+                    "area",
+                    "核内与外围逻辑面积（回退拆解）",
+                    f"A_logic = A_ff + A_comb（a_ff={a_ff:.2f}, a_comb={a_comb_default:.2f}）",
+                    f"物理 {fmt_area(a_logic_ff_phys)} FF + {fmt_area(a_logic_comb_phys)} Comb | 微架构 {fmt_area(a_logic_ff_arch)} FF + {fmt_area(a_logic_comb_arch)} Comb",
+                    f"物理 {fmt_area(a_logic_phys)} / 微架构 {fmt_area(a_logic_arch)} vs DC 逻辑 {fmt_area(a_logic_dc)}",
+                    "兼容外部未提供 logic_subblocks 的配置回退路径。",
+                ),
+                _calc_step(
+                    "area",
+                    "四层总面积汇总（SRAM + 核内与外围逻辑）",
+                    "A_phys = A_sram_phys + A_logic_phys；A_arch = A_sram_lef + A_logic_arch",
+                    f"A_phys = {fmt_area(a_sram_phys)} + {fmt_area(a_logic_phys)}；A_arch = {fmt_area(a_sram_lef)} + {fmt_area(a_logic_arch)}；DC = {fmt_area(a_dc)}",
+                    f"A_phys={fmt_area(a_phys)}, A_arch={fmt_area(a_arch)}, η_RTL={eta_rtl * 100:.1f}%",
+                    "SRAM 与核内+外围逻辑之和构成四层面积边界。",
+                ),
+            ]
+        )
+
+    calcs.append(
         _calc_step(
             "throughput",
             "单线程 DSAW 指令派发上限",
@@ -1308,8 +1373,8 @@ def evaluate_scalar_core(module_id: str, cfg: Dict[str, Any], tech: Dict[str, An
             f"7,168B 包, setup={setup:.0f}T, {int(n_wr)}次写 × {c_fw:.1f}T/写={disp_fw['total_cycles']:.0f}T (理想旁路 {c_ideal:.1f}T/写={disp_ideal['total_cycles']:.0f}T)",
             f"当前固件 {disp_fw['dispatch_bw_bpc']:.1f} B/T（需 ≤{max_cycles_for_full_bw:.0f}T 才喂满 256 B/T）",
             "无 WB 旁路时 3.2 拍/写会拖慢 DTE；加写回旁路或模板化写可降到 1.0 拍/写（286.7 B/T）。",
-        ),
-    ]
+        )
+    )
     _append_timing_and_guardrail_calcs(calcs, area, timing, guardrail)
 
     return ModuleEvaluation(

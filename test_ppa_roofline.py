@@ -60,20 +60,34 @@ class TestBachCoreCalibration(unittest.TestCase):
 
     def test_rvcore_calibration(self) -> None:
         rv = self.by_id["RVCore"]
-        self.assertAlmostEqual(rv.area.a_phys_um2 / 1e3, 33.69, places=1)
-        self.assertAlmostEqual(rv.area.a_arch_um2 / 1e3, 47.96, places=2)
-        self.assertAlmostEqual(rv.area.a_dc_um2 / 1e3, 53.8, places=1)
-        self.assertAlmostEqual(rv.area.eta_arch, 0.7025, places=3)
-        self.assertAlmostEqual(rv.area.eta_rtl, 0.8915, places=3)
-        self.assertAlmostEqual(rv.area.eta_total, 0.6263, places=3)
+        self.assertAlmostEqual(rv.area.a_phys_um2 / 1e3, 25.16, places=2)
+        self.assertAlmostEqual(rv.area.a_arch_um2 / 1e3, 46.67, places=2)
+        self.assertAlmostEqual(rv.area.a_dc_um2 / 1e3, 51.25, places=2)
+        self.assertAlmostEqual(rv.area.a_sram_lef_um2, 24903.00, places=2)
+        self.assertAlmostEqual(rv.area.eta_arch, 0.5390, places=3)
+        self.assertAlmostEqual(rv.area.eta_rtl, 0.9107, places=3)
+        self.assertAlmostEqual(rv.area.eta_total, 0.4909, places=3)
         bd = rv.area.breakdown
-        self.assertAlmostEqual(bd["a_logic_ff_phys_um2"], 2079.68, places=2)
-        self.assertAlmostEqual(bd["a_logic_comb_phys_um2"], 13920.0, places=2)
-        self.assertAlmostEqual(bd["a_logic_ff_arch_um2"], 5369.92, places=2)
-        self.assertAlmostEqual(bd["a_logic_comb_arch_um2"], 17690.0, places=2)
-        self.assertAlmostEqual(bd["a_logic_phys_um2"], 15999.68, places=2)
-        self.assertAlmostEqual(bd["a_logic_arch_um2"], 23059.92, places=2)
-        self.assertAlmostEqual(bd["a_logic_dc_um2"], 28896.0, places=2)
+        self.assertAlmostEqual(bd["a_logic_ff_phys_um2"], 3342.62, places=2)
+        self.assertAlmostEqual(bd["a_logic_comb_phys_um2"], 4120.80, places=2)
+        self.assertAlmostEqual(bd["a_logic_ff_arch_um2"], 10477.94, places=2)
+        self.assertAlmostEqual(bd["a_logic_comb_arch_um2"], 11291.80, places=2)
+        self.assertAlmostEqual(bd["a_logic_phys_um2"], 7463.42, places=2)
+        self.assertAlmostEqual(bd["a_logic_arch_um2"], 21769.74, places=2)
+        self.assertAlmostEqual(bd["a_logic_dc_um2"], 26343.64, places=2)
+        self.assertAlmostEqual(bd["eta_logic_rtl"], 0.8264, places=3)
+        self.assertAlmostEqual(bd["all_instances_dc_um2"], 153739.92, places=2)
+
+        subblocks = bd["logic_subblocks"]
+        self.assertEqual(len(subblocks), 6)
+        self.assertEqual(
+            [sb["id"] for sb in subblocks],
+            ["u_gpr", "u_dispatch", "u_rv_seu_top", "u_fetch_decode_pc", "u_rv_lsu_top", "u_periph_ctrl_dbg"],
+        )
+        self.assertAlmostEqual(sum(sb["phys_um2"] for sb in subblocks), bd["a_logic_phys_um2"], places=2)
+        self.assertAlmostEqual(sum(sb["arch_um2"] for sb in subblocks), bd["a_logic_arch_um2"], places=2)
+        self.assertAlmostEqual(sum(sb["dc_actual_um2"] for sb in subblocks), 26066.73, places=2)
+
         calcs_text = " ".join(
             f"{c['title']} {c['formula']} {c['inputs']} {c['result']} {c['explain']}"
             for c in rv.calculations
@@ -81,12 +95,13 @@ class TestBachCoreCalibration(unittest.TestCase):
         self.assertNotIn("+ 16k", calcs_text)
         self.assertNotIn("+ 23k", calcs_text)
         self.assertIn("0.97", calcs_text)
-        self.assertIn("0.29", calcs_text)
-        self.assertIn("LSU", calcs_text)
+        self.assertIn("0.202", calcs_text)
+        for inst in ("u_gpr", "u_queue", "u_rv_seu_top", "u_fetch_logic", "u_rv_lsu_top", "u_rvcore_trace"):
+            self.assertIn(inst, calcs_text)
         self.assertEqual(rv.guardrail.status, "PASS")
         self.assertEqual(rv.timing.t_eff_ps, 400.0)
         self.assertEqual(rv.timing.l_min_info, 16)
-        self.assertAlmostEqual(rv.timing.t_min_phys_ss_ps, 546.13, places=1)
+        self.assertAlmostEqual(rv.timing.t_min_phys_ss_ps, 546.05, places=1)
         self.assertAlmostEqual(rv.timing.depth_bloat_ratio, 2.25, places=2)
         self.assertTrue(any("IO_BOUNDARY_CLIFF" in f for f in rv.timing.bottleneck_flags))
         self.assertTrue(any("PHYS_TIMING_EXCEEDS_IO_WINDOW" in f for f in rv.timing.bottleneck_flags))
@@ -435,6 +450,12 @@ class TestGenericModuleAndOutputs(unittest.TestCase):
         mods, _ = pr.evaluate_all(cfg)
         py_timing = {
             m.module_id: {
+                "a_phys_um2": m.area.a_phys_um2,
+                "a_arch_um2": m.area.a_arch_um2,
+                "a_dc_um2": m.area.a_dc_um2,
+                "eta_arch": m.area.eta_arch,
+                "eta_rtl": m.area.eta_rtl,
+                "eta_total": m.area.eta_total,
                 "l_min_info": m.timing.l_min_info,
                 "t_min_phys_ss_ps": m.timing.t_min_phys_ss_ps,
                 "t_min_phys_tt_ps": m.timing.t_min_phys_tt_ps,
@@ -470,6 +491,12 @@ const out = {};
 for (const [mid, mcfg] of Object.entries(cfg.modules)) {
   const ev = sandbox.__jsEval(mid, mcfg, cfg.tech_lib);
   out[mid] = {
+    a_phys_um2: ev.area.a_phys_um2,
+    a_arch_um2: ev.area.a_arch_um2,
+    a_dc_um2: ev.area.a_dc_um2,
+    eta_arch: ev.area.eta_arch,
+    eta_rtl: ev.area.eta_rtl,
+    eta_total: ev.area.eta_total,
     l_min_info: ev.timing.l_min_info,
     t_min_phys_ss_ps: ev.timing.t_min_phys_ss_ps,
     t_min_phys_tt_ps: ev.timing.t_min_phys_tt_ps,
@@ -490,6 +517,12 @@ process.stdout.write(JSON.stringify(out));
         js_timing = json.loads(proc.stdout)
         self.assertEqual(set(js_timing.keys()), set(py_timing.keys()))
         for mid in py_timing:
+            self.assertAlmostEqual(js_timing[mid]["a_phys_um2"], py_timing[mid]["a_phys_um2"], places=2, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["a_arch_um2"], py_timing[mid]["a_arch_um2"], places=2, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["a_dc_um2"], py_timing[mid]["a_dc_um2"], places=2, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["eta_arch"], py_timing[mid]["eta_arch"], places=4, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["eta_rtl"], py_timing[mid]["eta_rtl"], places=4, msg=mid)
+            self.assertAlmostEqual(js_timing[mid]["eta_total"], py_timing[mid]["eta_total"], places=4, msg=mid)
             self.assertEqual(js_timing[mid]["l_min_info"], py_timing[mid]["l_min_info"], msg=mid)
             self.assertAlmostEqual(js_timing[mid]["t_min_phys_ss_ps"], py_timing[mid]["t_min_phys_ss_ps"], places=2, msg=mid)
             self.assertAlmostEqual(js_timing[mid]["t_min_phys_tt_ps"], py_timing[mid]["t_min_phys_tt_ps"], places=2, msg=mid)

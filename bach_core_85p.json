@@ -8,7 +8,8 @@
     "tt对ss_cold_DC对比_1207.md (28-module 9T corner scaling)",
     "tree-v3_HAPPA优化结果_hacking核查_1205.md (Dec 5 benchmark regression cases)",
     "dte-bw/pysim & MAS_LATENCY_CHANGES.md & INCH_BUF_SIZE.md (181/184 RTL-verified DTE BW formulas)",
-    "2026-12-22 sram选型及逻辑级数预估 (张书瑜 PR 分档利用率 /0.70 /0.60 /0.55, fanout>32, ULVT 禁用 & Cmem 9R9W 多口约束)"
+    "2026-12-22 sram选型及逻辑级数预估 (张书瑜 PR 分档利用率 /0.70 /0.60 /0.55, fanout>32, ULVT 禁用 & Cmem 9R9W 多口约束)",
+    "2026-12-19 dc_weekly area_hier.rpt (a72f410c, rv_core_top TSMC 12nm 6T ss_cold 600/600/300 @ 1 GHz: 51,246.64 um2 = 24,903.00 SRAM + 26,343.64 logic)"
   ],
   "tech_lib": {
     "process_node": "TSMC 12nm",
@@ -21,11 +22,15 @@
     "a_sram_tcm_merged": 0.180,
     "a_ff_gated": 0.97,
     "a_ff_compact": 0.85,
+    "a_ff_6t_mbff_icg": 1.026,
+    "a_ff_6t_mbff_icg_note": "TSMC 12nm 6T ss_cold measured 11,471.23 / 11,184 = 1.0257 um2/FF incl. MBFF/ICG (rv_core_top dc_weekly a72f410c)",
     "a_fifo32_gated": 1.08,
     "a_fifo32_ungated": 1.42,
     "a_ff1024_array": 4.02,
     "a_ff1024_arch": 3.26,
     "a_comb": 0.29,
+    "a_comb_6t": 0.202,
+    "a_comb_6t_note": "TSMC 12nm 6T ss_cold measured 14,872.41 / 73,682 = 0.2018 um2/comb-cell (rv_core_top dc_weekly a72f410c)",
     "corner_tmin_ss_over_tt": 1.71,
     "corner_area_ss_over_tt": 1.002,
     "clk_period_ps": 1000.0,
@@ -226,7 +231,7 @@
             "depth": 256,
             "width_data": 32,
             "width_phys": 39,
-            "area_um2": 2246.0
+            "area_um2": 2245.50
           },
           {
             "name": "DTCM_512x39b_LVTR",
@@ -234,39 +239,84 @@
             "depth": 512,
             "width_data": 32,
             "width_phys": 39,
-            "area_um2": 3980.0
+            "area_um2": 3980.25
           }
         ],
-        "ff_breakdown_bits_phys": {
-          "gpr_31x32b": 992,
-          "pipe_regs_single_issue": 512,
-          "csr_pc_ctrl": 640
-        },
-        "ff_breakdown_bits_arch": {
-          "gpr_31x32b": 992,
-          "dispatch_queue_8x96b": 768,
-          "pipe_regs_2wide": 1024,
-          "csr_pc_loop_bp": 640,
-          "lsu_sm_lsq16_and_dsa_rq8": 1728,
-          "stream_trace_and_ecc_ctrl": 384
-        },
-        "comb_breakdown_cells_phys": {
-          "fe_decode_single_issue": 10000,
-          "alu_mdu_div": 14000,
-          "lsu_tcm_if": 10000,
-          "dsa_csr_apb_ctrl": 14000
-        },
-        "comb_breakdown_cells_arch": {
-          "fe_2wide_c_ext_loop_bp": 16000,
-          "alu_3t_mac_div_bypass": 16000,
-          "lsu_dual_bank_ecc_lsq16": 12000,
-          "dsaw_iss_apb_tcm_trace_periph": 17000
-        }
+        "logic_subblocks": [
+          {
+            "id": "u_gpr",
+            "name": "GPR 通用寄存器堆 (u_gpr)",
+            "phys_ff_bits": 992,
+            "phys_comb_cells": 3100,
+            "arch_ff_bits": 992,
+            "arch_comb_cells": 8500,
+            "dc_actual_um2": 3058.46,
+            "dc_detail": "1,067.6 Seq + 1,990.9 Comb",
+            "formula_basis": "31×32b FF=992b；物理 2R1W (2×32×31 2:1 mux + 1W decode ≈3,100 cells)；微架构 4R2W 双发射读出 mux + 2W 写译码 ≈8,500 cells"
+          },
+          {
+            "id": "u_dispatch",
+            "name": "Dispatch 队列与后端入口 (u_dispatch/u_queue + u_route + u_backend_entry)",
+            "phys_ff_bits": 0,
+            "phys_comb_cells": 0,
+            "arch_ff_bits": 2960,
+            "arch_comb_cells": 5000,
+            "dc_actual_um2": 4130.79,
+            "dc_detail": "u_queue 2,637.4 + u_route 355.5 + u_backend_entry 1,137.8",
+            "formula_basis": "物理单发射精简核无 8 项 245b 发射队列 (0)；微架构 245b×8=1,960b FIFO + ~1,000b backend_entry=2,960b FF，8:1 读出/双发射路由 ≈5,000 cells"
+          },
+          {
+            "id": "u_rv_seu_top",
+            "name": "标量执行单元 SEU (u_rv_seu_top: ALU + 3T Booth MUL + 迭代 DIV)",
+            "phys_ff_bits": 650,
+            "phys_comb_cells": 7000,
+            "arch_ff_bits": 650,
+            "arch_comb_cells": 8400,
+            "dc_actual_um2": 2627.92,
+            "dc_detail": "alu0 587.5 + alu1 259.7 + mul_pipe3 1,309.3 + div_iter 414.7",
+            "formula_basis": "3T MUL/DIV 级间 650b FF；物理 1×32b Kogge-Stone+桶形移位(~2,400) + 3T Booth 32×32+迭代 DIV(~4,600)=7,000 cells；微架构 2×ALU(~3,800) + 3T Booth MUL+迭代 DIV(~4,600)=8,400 cells"
+          },
+          {
+            "id": "u_fetch_decode_pc",
+            "name": "前端取指/译码/循环预测 (u_fetch_logic + u_decode + u_pc)",
+            "phys_ff_bits": 604,
+            "phys_comb_cells": 3800,
+            "arch_ff_bits": 1800,
+            "arch_comb_cells": 11500,
+            "dc_actual_um2": 4955.19,
+            "dc_detail": "u_fetch_logic 3,240.2 + u_decode 1,252.6 + u_pc 462.4",
+            "formula_basis": "物理 71b×4 任务队列(284b)+单发射 PC/IF-ID(320b)=604b FF，1×RV32IC 译码+16b 对齐+ITCM ECC ≈3,800 cells；微架构含 loop_bp 预测表+4-bank ITCM 控制=1,800b FF，4×decode_unit+aligner+std_bp+loop_bp+itcm_mgr ≈11,500 cells"
+          },
+          {
+            "id": "u_rv_lsu_top",
+            "name": "访存单元 LSU (u_rv_lsu_top: 4-Bank DTCM 管理 + ShareMem LSQ16)",
+            "phys_ff_bits": 400,
+            "phys_comb_cells": 4000,
+            "arch_ff_bits": 2600,
+            "arch_comb_cells": 15000,
+            "dc_actual_um2": 7174.66,
+            "dc_detail": "dtcm_mgr 3,568.2 + sm_lsq16 2,674.9 + s3/s1/p1/apb 931.5",
+            "formula_basis": "物理单口 LSU pipe 400b FF，AGU+4-Bank 40b SECDED ECC ≈4,000 cells；微架构 sm_lsq16 16 项队列+DTCM/WB34 级间=2,600b FF，dtcm_mgr 双 Bank 冲突仲裁/ECC+lsq16 命中比较+wb34_arb ≈15,000 cells"
+          },
+          {
+            "id": "u_periph_ctrl_dbg",
+            "name": "外围控制与调试 (u_csr + u_apb + u_rv_dsa_iss + u_rvcore_trace + u_except_aggergator)",
+            "phys_ff_bits": 800,
+            "phys_comb_cells": 2500,
+            "arch_ff_bits": 1800,
+            "arch_comb_cells": 7500,
+            "dc_actual_um2": 4119.71,
+            "dc_detail": "csr 926.9 + apb 422.1 + dsa_iss 168.8 + trace 1,413.3 + except 1,188.6",
+            "formula_basis": "物理最小 CSR+异常状态+dsa_rq8=800b FF，最小 CSR/APB+DSAW 发射口 ≈2,500 cells；微架构完整 CSR+APB+dsa_rq8+trace+except_aggergator=1,800b FF，完整外围/Trace/异常聚合 ≈7,500 cells"
+          }
+        ]
       },
       "actuals": {
-        "dc_area_um2": 53800.0,
+        "dc_area_um2": 51246.64,
         "dc_area_alt": {
-          "all_3_cores_um2": 161400.0
+          "all_3_cores_um2": 153739.92,
+          "owner_sheet_85p_um2": 53800.0,
+          "dc_200_100_um2": 49692.94
         },
         "fp_area_um2": null,
         "vt_tier": "SVT",
@@ -276,7 +326,9 @@
         "io_wns_ps": -692.4,
         "wns_alt": {
           "io_200ps_wns_ps": -65.0,
-          "lvtr_sram_wns_ps": -93.2
+          "lvtr_sram_wns_ps": -93.2,
+          "dc_weekly_600_wns_ps": -240.0,
+          "dc_weekly_200_wns_ps": -30.0
         },
         "logic_levels": 36,
         "io_delay_ps": 500.0,
@@ -284,7 +336,7 @@
         "su_delay_ps": 100.0,
         "corner": "ss_cold",
         "power_mw": null,
-        "notes": "水荣反馈整合：单核 53.8k um2 (3 核 161.4k)，SRAM 占 46%。R2R/宽松 IO WNS 仅 -65 ps，但严格边界 IO 0.5ns/SU 0.1ns 将可用窗口压到 400 ps 导致 -692.4 ps 悬崖；换 LVTR TCM 可捞回 +268 ps (-93.2 ps)。"
+        "notes": "dc_weekly 2026-12-18 (a72f410c) 6T ss_cold 600/600/300 实测：单核 51.25k um2 (3 核 153.74k) = 24.90k SRAM (48.6%) + 26.34k 逻辑 (14.87k Comb/73,682 cells + 11.47k Seq/11,184 FFs)；Owner 85p 表 53.8k，宽松约束 200/100 49.69k。R2R/宽松 IO WNS -65 ps（dc_weekly 200/100 -30 ps, 600/600/300 -240 ps），严格边界 IO 0.5ns/SU 0.1ns 将可用窗口压到 400 ps 导致 -692.4 ps 悬崖；换 LVTR TCM 可捞回 +268 ps (-93.2 ps)。"
       },
       "guardrails": {
         "min_sram_bytes": 12288,
