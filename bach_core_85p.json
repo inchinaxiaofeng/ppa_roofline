@@ -247,67 +247,67 @@
             "id": "u_gpr",
             "name": "GPR 通用寄存器堆 (u_gpr)",
             "phys_ff_bits": 992,
-            "phys_comb_cells": 3100,
+            "phys_comb_cells": 6400,
             "arch_ff_bits": 992,
             "arch_comb_cells": 8500,
             "dc_actual_um2": 3058.46,
             "dc_detail": "1,067.6 Seq + 1,990.9 Comb",
-            "formula_basis": "31×32b FF=992b；物理 2R1W (2×32×31 2:1 mux + 1W decode ≈3,100 cells)；微架构 4R2W 双发射读出 mux + 2W 写译码 ≈8,500 cells"
+            "formula_basis": "31×32b FF=992b（x0 硬连线 0）；物理保持 2-wide Spec 4R2W 紧凑读出 mux 树+2W 写译码 ≈6,400 cells；微架构 4R2W 完整读出 mux + 2W 写译码 ≈8,500 cells"
           },
           {
             "id": "u_dispatch",
             "name": "Dispatch 队列与后端入口 (u_dispatch/u_queue + u_route + u_backend_entry)",
-            "phys_ff_bits": 0,
-            "phys_comb_cells": 0,
+            "phys_ff_bits": 832,
+            "phys_comb_cells": 1800,
             "arch_ff_bits": 2960,
             "arch_comb_cells": 5000,
             "dc_actual_um2": 4130.79,
             "dc_detail": "u_queue 2,637.4 + u_route 355.5 + u_backend_entry 1,137.8",
-            "formula_basis": "物理单发射精简核无 8 项 245b 发射队列 (0)；微架构 245b×8=1,960b FIFO + ~1,000b backend_entry=2,960b FF，8:1 读出/双发射路由 ≈5,000 cells"
+            "formula_basis": "物理保持 2-wide Spec：隐藏取指/译码气泡最小 2 项×160b 精简解码队列(320b) + 2-wide 最小级间入口(512b)=832b FF，2:1 精简发射路由 ≈1,800 cells（非 0）；微架构 245b×8=1,960b FIFO + ~1,000b backend_entry=2,960b FF，8:1 读出/双发射路由 ≈5,000 cells"
           },
           {
             "id": "u_rv_seu_top",
             "name": "标量执行单元 SEU (u_rv_seu_top: ALU + 3T Booth MUL + 迭代 DIV)",
             "phys_ff_bits": 650,
-            "phys_comb_cells": 7000,
+            "phys_comb_cells": 7400,
             "arch_ff_bits": 650,
             "arch_comb_cells": 8400,
             "dc_actual_um2": 2627.92,
             "dc_detail": "alu0 587.5 + alu1 259.7 + mul_pipe3 1,309.3 + div_iter 414.7",
-            "formula_basis": "3T MUL/DIV 级间 650b FF；物理 1×32b Kogge-Stone+桶形移位(~2,400) + 3T Booth 32×32+迭代 DIV(~4,600)=7,000 cells；微架构 2×ALU(~3,800) + 3T Booth MUL+迭代 DIV(~4,600)=8,400 cells"
+            "formula_basis": "3T MUL/DIV 级间 650b FF；物理保持 2-wide Spec：2×32b 精简 ALU(~3,200) + 3T Booth 32×32 MUL/迭代 DIV(~4,200)=7,400 cells；微架构 2×完整 ALU(~3,800) + 3T Booth MUL+迭代 DIV(~4,600)=8,400 cells"
           },
           {
             "id": "u_fetch_decode_pc",
             "name": "前端取指/译码/循环预测 (u_fetch_logic + u_decode + u_pc)",
-            "phys_ff_bits": 604,
-            "phys_comb_cells": 3800,
+            "phys_ff_bits": 900,
+            "phys_comb_cells": 7500,
             "arch_ff_bits": 1800,
             "arch_comb_cells": 11500,
             "dc_actual_um2": 4955.19,
             "dc_detail": "u_fetch_logic 3,240.2 + u_decode 1,252.6 + u_pc 462.4",
-            "formula_basis": "物理 71b×4 任务队列(284b)+单发射 PC/IF-ID(320b)=604b FF，1×RV32IC 译码+16b 对齐+ITCM ECC ≈3,800 cells；微架构含 loop_bp 预测表+4-bank ITCM 控制=1,800b FF，4×decode_unit+aligner+std_bp+loop_bp+itcm_mgr ≈11,500 cells"
+            "formula_basis": "物理保持 2-wide Spec：71b×4 任务队列(284b)+2-wide PC/IF-ID 级间(616b)=900b FF，2×RV32IC 译码+16b 对齐+4-Bank ITCM ECC ≈7,500 cells；微架构含 loop_bp 预测表+4-bank ITCM 控制=1,800b FF，4×decode_unit+aligner+std_bp+loop_bp+itcm_mgr ≈11,500 cells"
           },
           {
             "id": "u_rv_lsu_top",
             "name": "访存单元 LSU (u_rv_lsu_top: 4-Bank DTCM 管理 + ShareMem LSQ16)",
-            "phys_ff_bits": 400,
-            "phys_comb_cells": 4000,
+            "phys_ff_bits": 1000,
+            "phys_comb_cells": 8000,
             "arch_ff_bits": 2600,
             "arch_comb_cells": 15000,
             "dc_actual_um2": 7174.66,
             "dc_detail": "dtcm_mgr 3,568.2 + sm_lsq16 2,674.9 + s3/s1/p1/apb 931.5",
-            "formula_basis": "物理单口 LSU pipe 400b FF，AGU+4-Bank 40b SECDED ECC ≈4,000 cells；微架构 sm_lsq16 16 项队列+DTCM/WB34 级间=2,600b FF，dtcm_mgr 双 Bank 冲突仲裁/ECC+lsq16 命中比较+wb34_arb ≈15,000 cells"
+            "formula_basis": "物理保持 2-wide Spec：最小 LSU 级间+4 项最小 ShareMem 缓冲=1,000b FF，AGU+4-Bank 40b SECDED ECC+最小仲裁 ≈8,000 cells；微架构 sm_lsq16 16 项队列+DTCM/WB34 级间=2,600b FF，dtcm_mgr 双 Bank 冲突仲裁/ECC+lsq16 命中比较+wb34_arb ≈15,000 cells"
           },
           {
             "id": "u_periph_ctrl_dbg",
             "name": "外围控制与调试 (u_csr + u_apb + u_rv_dsa_iss + u_rvcore_trace + u_except_aggergator)",
             "phys_ff_bits": 800,
-            "phys_comb_cells": 2500,
+            "phys_comb_cells": 3500,
             "arch_ff_bits": 1800,
             "arch_comb_cells": 7500,
             "dc_actual_um2": 4119.71,
             "dc_detail": "csr 926.9 + apb 422.1 + dsa_iss 168.8 + trace 1,413.3 + except 1,188.6",
-            "formula_basis": "物理最小 CSR+异常状态+dsa_rq8=800b FF，最小 CSR/APB+DSAW 发射口 ≈2,500 cells；微架构完整 CSR+APB+dsa_rq8+trace+except_aggergator=1,800b FF，完整外围/Trace/异常聚合 ≈7,500 cells"
+            "formula_basis": "物理最小 CSR+异常状态+dsa_rq8=800b FF，最小 CSR/APB+DSAW 发射口 ≈3,500 cells；微架构完整 CSR+APB+dsa_rq8+trace+except_aggergator=1,800b FF，完整外围/Trace/异常聚合 ≈7,500 cells"
           }
         ]
       },

@@ -60,19 +60,19 @@ class TestBachCoreCalibration(unittest.TestCase):
 
     def test_rvcore_calibration(self) -> None:
         rv = self.by_id["RVCore"]
-        self.assertAlmostEqual(rv.area.a_phys_um2 / 1e3, 25.16, places=2)
+        self.assertAlmostEqual(rv.area.a_phys_um2 / 1e3, 29.70, places=2)
         self.assertAlmostEqual(rv.area.a_arch_um2 / 1e3, 46.67, places=2)
         self.assertAlmostEqual(rv.area.a_dc_um2 / 1e3, 51.25, places=2)
         self.assertAlmostEqual(rv.area.a_sram_lef_um2, 24903.00, places=2)
-        self.assertAlmostEqual(rv.area.eta_arch, 0.5390, places=3)
+        self.assertAlmostEqual(rv.area.eta_arch, 0.6364, places=3)
         self.assertAlmostEqual(rv.area.eta_rtl, 0.9107, places=3)
-        self.assertAlmostEqual(rv.area.eta_total, 0.4909, places=3)
+        self.assertAlmostEqual(rv.area.eta_total, 0.5796, places=3)
         bd = rv.area.breakdown
-        self.assertAlmostEqual(bd["a_logic_ff_phys_um2"], 3342.62, places=2)
-        self.assertAlmostEqual(bd["a_logic_comb_phys_um2"], 4120.80, places=2)
+        self.assertAlmostEqual(bd["a_logic_ff_phys_um2"], 5018.78, places=2)
+        self.assertAlmostEqual(bd["a_logic_comb_phys_um2"], 6989.20, places=2)
         self.assertAlmostEqual(bd["a_logic_ff_arch_um2"], 10477.94, places=2)
         self.assertAlmostEqual(bd["a_logic_comb_arch_um2"], 11291.80, places=2)
-        self.assertAlmostEqual(bd["a_logic_phys_um2"], 7463.42, places=2)
+        self.assertAlmostEqual(bd["a_logic_phys_um2"], 12007.98, places=2)
         self.assertAlmostEqual(bd["a_logic_arch_um2"], 21769.74, places=2)
         self.assertAlmostEqual(bd["a_logic_dc_um2"], 26343.64, places=2)
         self.assertAlmostEqual(bd["eta_logic_rtl"], 0.8264, places=3)
@@ -84,6 +84,8 @@ class TestBachCoreCalibration(unittest.TestCase):
             [sb["id"] for sb in subblocks],
             ["u_gpr", "u_dispatch", "u_rv_seu_top", "u_fetch_decode_pc", "u_rv_lsu_top", "u_periph_ctrl_dbg"],
         )
+        for sb in subblocks:
+            self.assertGreater(sb["phys_um2"], 0.0, msg=f"{sb['id']} must have non-zero Tier-0 physical area")
         self.assertAlmostEqual(sum(sb["phys_um2"] for sb in subblocks), bd["a_logic_phys_um2"], places=2)
         self.assertAlmostEqual(sum(sb["arch_um2"] for sb in subblocks), bd["a_logic_arch_um2"], places=2)
         self.assertAlmostEqual(sum(sb["dc_actual_um2"] for sb in subblocks), 26066.73, places=2)
